@@ -1,10 +1,9 @@
-
+import 'package:expense_manager/utils/balance_calculator.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 class TransactionService {
-  final FirebaseFirestore _firestore =
-      FirebaseFirestore.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
@@ -23,16 +22,24 @@ class TransactionService {
     }
 
     // 2. Kiểm tra dữ liệu đầu vào
-    if (walletId.isEmpty || amount <= 0) {
-      throw ArgumentError('Thông tin giao dịch không hợp lệ.');
+    if (walletId.trim().isEmpty) {
+      throw ArgumentError('Vui lòng chọn ví.');
     }
 
     if (type != 'expense' && type != 'income') {
       throw ArgumentError('Loại giao dịch không hợp lệ.');
     }
 
-    if (category.trim().isEmpty) {
-      throw ArgumentError('Vui lòng chọn danh mục.');
+    if (amount <= 0 || amount > 999999999999) {
+      throw ArgumentError('Số tiền phải lớn hơn 0 và không vượt quá giới hạn.');
+    }
+
+    if (category.trim().isEmpty || category.trim().length > 40) {
+      throw ArgumentError('Danh mục phải có từ 1 đến 40 ký tự.');
+    }
+
+    if (note.trim().length > 200) {
+      throw ArgumentError('Ghi chú không được quá 200 ký tự.');
     }
 
     // 3. Tham chiếu đến ví
@@ -51,8 +58,7 @@ class TransactionService {
 
     // 5. Lưu giao dịch và cập nhật ví cùng nhau
     await _firestore.runTransaction((transaction) async {
-      final walletSnapshot =
-          await transaction.get(walletRef);
+      final walletSnapshot = await transaction.get(walletRef);
 
       if (!walletSnapshot.exists) {
         throw StateError('Ví không tồn tại.');
@@ -66,9 +72,12 @@ class TransactionService {
       }
 
       // Khoản chi làm giảm tiền, khoản thu làm tăng tiền
-      final change = type == 'expense' ? -amount : amount;
 
-      final newBalance = currentBalance.toInt() + change;
+      final newBalance = BalanceCalculator.afterAdd(
+        currentBalance.toInt(),
+        type,
+        amount,
+      );
 
       // Ghi giao dịch mới
       transaction.set(transactionRef, {
@@ -81,11 +90,11 @@ class TransactionService {
       });
 
       // Cập nhật số dư ví
-    transaction.update(walletRef, {
-  'balance': newBalance,
-  'lastTransactionId': transactionRef.id,
-  'updatedAt': FieldValue.serverTimestamp(),
-});
+      transaction.update(walletRef, {
+        'balance': newBalance,
+        'lastTransactionId': transactionRef.id,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
   }
 }
