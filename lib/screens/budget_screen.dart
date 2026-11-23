@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/budget_service.dart';
+import '../utils/budget_insights.dart';
 
 class BudgetScreen extends StatefulWidget {
   const BudgetScreen({super.key});
@@ -89,9 +90,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
   @override
   Widget build(BuildContext context) {
     if (FirebaseAuth.instance.currentUser == null) {
-      return const Scaffold(
-        body: Center(child: Text('Vui lòng đăng nhập')),
-      );
+      return const Scaffold(body: Center(child: Text('Vui lòng đăng nhập')));
     }
 
     return Scaffold(
@@ -161,8 +160,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
               );
               final totalUsed = limits.keys.fold<int>(
                 0,
-                (runningTotal, key) =>
-                    runningTotal + (spending[key] ?? 0),
+                (runningTotal, key) => runningTotal + (spending[key] ?? 0),
               );
 
               return ListView(
@@ -174,10 +172,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   const SizedBox(height: 20),
                   const Text(
                     'Ngân sách theo danh mục',
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 6),
                   const Text(
@@ -243,11 +238,17 @@ class _BudgetScreenState extends State<BudgetScreen> {
   Widget _summaryCard(int totalLimit, int totalUsed) {
     final hasBudget = totalLimit > 0;
     final remaining = totalLimit - totalUsed;
+    final insights = hasBudget
+        ? BudgetInsights.calculate(
+            limit: totalLimit,
+            spent: totalUsed,
+            month: _month,
+            today: DateTime.now(),
+          )
+        : null;
     return Container(
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF283E87), _blue],
-        ),
+        gradient: const LinearGradient(colors: [Color(0xFF283E87), _blue]),
         borderRadius: BorderRadius.circular(22),
       ),
       padding: const EdgeInsets.all(20),
@@ -274,8 +275,8 @@ class _BudgetScreenState extends State<BudgetScreen> {
           const SizedBox(height: 12),
           Text(
             hasBudget
-                ? 'Đã chi: ${_money(totalUsed)}  •  '
-                    '${remaining >= 0 ? 'Còn' : 'Vượt'}: ${_money(remaining.abs())}'
+                ? 'Chi trong các mục có hạn mức: ${_money(totalUsed)}  •  '
+                      '${remaining >= 0 ? 'Còn' : 'Vượt'}: ${_money(remaining.abs())}'
                 : 'Chọn một danh mục bên dưới để bắt đầu.',
             style: const TextStyle(color: Color(0xFFE2E9FF)),
           ),
@@ -287,6 +288,26 @@ class _BudgetScreenState extends State<BudgetScreen> {
               borderRadius: BorderRadius.circular(12),
               color: remaining < 0 ? const Color(0xFFFFB4B4) : Colors.white,
               backgroundColor: const Color(0xFF7287DA),
+            ),
+          ],
+          if (insights?.suggestedDaily != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Tham khảo: ${_money(insights!.suggestedDaily!)} / ngày '
+              'trong ${insights.daysRemaining} ngày còn lại (tính cả hôm nay).',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          if (insights?.projectedOverLimit == true) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Lưu ý: Theo mức chi trung bình từ đầu tháng, bạn có nguy cơ '
+              'vượt tổng ngân sách nếu giữ tốc độ này.',
+              style: TextStyle(color: Color(0xFFFFDE94), fontSize: 12),
             ),
           ],
         ],
@@ -303,34 +324,40 @@ class _BudgetScreenState extends State<BudgetScreen> {
     final isOver = limit != null && spent > limit;
     final isAtLimit = limit != null && spent == limit;
     final isNear = limit != null && spent < limit && ratio >= 0.8;
+    final insights = limit == null
+        ? null
+        : BudgetInsights.calculate(
+            limit: limit,
+            spent: spent,
+            month: _month,
+            today: DateTime.now(),
+          );
 
     final statusColor = isOver || isAtLimit
         ? _red
         : isNear
-            ? const Color(0xFFF59E0B)
-            : _green;
+        ? const Color(0xFFF59E0B)
+        : _green;
     final status = isOver
         ? 'Đã vượt ngân sách'
         : isAtLimit
-            ? 'Đã dùng hết ngân sách'
-            : isNear
-                ? 'Sắp hết ngân sách'
-                : 'Trong hạn mức';
+        ? 'Đã dùng hết ngân sách'
+        : isNear
+        ? 'Sắp hết ngân sách'
+        : 'Trong hạn mức';
     final String? warning = isOver
         ? 'Đã vượt ${_money(spent - limit)} so với hạn mức.'
         : isAtLimit
-            ? 'Bạn đã dùng hết hạn mức danh mục này.'
-            : isNear
-                ? 'Sắp hết ngân sách, còn ${_money(limit - spent)}.'
-                : null;
+        ? 'Bạn đã dùng hết hạn mức danh mục này.'
+        : isNear
+        ? 'Sắp hết ngân sách, còn ${_money(limit - spent)}.'
+        : null;
 
     return Card(
       margin: EdgeInsets.zero,
       color: Colors.white,
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -370,7 +397,9 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   tooltip: limit == null ? 'Đặt ngân sách' : 'Sửa ngân sách',
                   onPressed: () => _editBudget(category, limit),
                   icon: Icon(
-                    limit == null ? Icons.add_circle_outline : Icons.edit_outlined,
+                    limit == null
+                        ? Icons.add_circle_outline
+                        : Icons.edit_outlined,
                     color: _blue,
                   ),
                 ),
@@ -402,6 +431,28 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   ),
                 ],
               ),
+              if (insights?.suggestedDaily != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Còn ${_money(insights!.remaining)} · '
+                  'Tham khảo ${_money(insights.suggestedDaily!)} / ngày',
+                  style: const TextStyle(
+                    color: Color(0xFF58657E),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              if (insights?.projectedOverLimit == true && !isNear) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Có nguy cơ vượt hạn mức nếu tiếp tục chi theo mức trung bình hiện tại.',
+                  style: TextStyle(
+                    color: Color(0xFFB26A00),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (warning != null) ...[
                 const SizedBox(height: 10),
                 Container(
