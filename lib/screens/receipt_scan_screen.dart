@@ -1,32 +1,33 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
+
+import '../utils/receipt_parser.dart';
+import '../utils/receipt_details.dart';
+import '../utils/receipt_image_enhancer.dart';
+import 'receipt_crop_screen.dart';
 
 /// Du lieu OCR tra ve cho man hinh them giao dich (chua tu luu Firebase).
 class ReceiptScanResult {
   const ReceiptScanResult({
     required this.amount,
     required this.recognizedText,
+    this.merchant,
+    this.receiptDate,
+    this.category = 'Khác',
   });
 
   final int amount;
   final String recognizedText;
-}
-
-class _MoneyCandidate {
-  const _MoneyCandidate({
-    required this.amount,
-    required this.rect,
-    required this.line,
-  });
-
-  final int amount;
-  final Rect rect;
-  final TextLine line;
+  final String? merchant;
+  final DateTime? receiptDate;
+  final String category;
 }
 
 class ReceiptScanScreen extends StatefulWidget {
@@ -38,243 +39,664 @@ class ReceiptScanScreen extends StatefulWidget {
 
 class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
   final ImagePicker _picker = ImagePicker();
-  final TextRecognizer _recognizer =
-      TextRecognizer(script: TextRecognitionScript.latin);
+  final TextRecognizer _recognizer = TextRecognizer(
+    script: TextRecognitionScript.latin,
+  );
   final TextEditingController _amountController = TextEditingController();
 
+  final _merchantController = TextEditingController();
+  final _temporaryFiles = <String>[];
+  DateTime? _receiptDate;
+  String _category = 'Khác';
+  bool _optionsExpanded = false;
+  bool _dateEdited = false;
+  bool _merchantEdited = false;
+  bool _categoryEdited = false;
+  bool _keptMetadata = false;
+  bool _amountEdited = false;
+  int? _previousAmountCandidate;
+  String? _originalPath;
   String? _imagePath;
   String _recognizedText = '';
   bool _isProcessing = false;
+  ReceiptReview? _review;
+  bool _showAllOptions = false;
   String _scanMessage = 'Hãy chọn một ảnh hóa đơn để nhận dạng.';
 
   @override
   void dispose() {
     _amountController.dispose();
+    _merchantController.dispose();
+    for (final path in _temporaryFiles) {
+      try {
+        File(path).deleteSync();
+      } catch (_) {
+        /* best effort cleanup */
+      }
+    }
     unawaited(_recognizer.close());
     super.dispose();
   }
 
-  // Chuyển nhãn có dấu về không dấu để đối chiếu ổn định hơn.
-  String _normalizeLabel(String value) {
-    return value
-        .toLowerCase()
-        .replaceAll(RegExp(r'[àáảãạăằắẳẵặâầấẩẫậ]'), 'a')
-        .replaceAll(RegExp(r'[èéẻẽẹêềếểễệ]'), 'e')
-        .replaceAll(RegExp(r'[ìíỉĩị]'), 'i')
-        .replaceAll(RegExp(r'[òóỏõọôồốổỗộơờớởỡợ]'), 'o')
-        .replaceAll(RegExp(r'[ùúủũụưừứửữự]'), 'u')
-        .replaceAll(RegExp(r'[ỳýỷỹỵ]'), 'y')
-        .replaceAll('đ', 'd');
+  // Chuyển văn bản và tọa độ từ ML Kit sang bộ phân tích hóa đơn.
+  // Giữ nguyên nội dung từng dòng (kể cả khoảng trắng phân cách hàng nghìn).
+  // Estimate local skew from the first and last meaningful word centers.
+  // Ignore punctuation and very short spans to avoid noisy estimates.
+  double? _lineSlope(TextLine line) {
+    final words = line.elements
+        .where((element) => RegExp(r'[A-Za-zÀ-ỹ0-9]').hasMatch(element.text))
+        .toList();
+    if (words.length < 2) {
+      return null;
+    }
+    words.sort(
+      (a, b) => a.boundingBox.center.dx.compareTo(b.boundingBox.center.dx),
+    );
+    final first = words.first.boundingBox;
+    final last = words.last.boundingBox;
+    final dx = last.center.dx - first.center.dx;
+    if (dx < (first.height + last.height) * 0.65) {
+      return null;
+    }
+    final slope = (last.center.dy - first.center.dy) / dx;
+    if (slope.abs() < 0.06 || slope.abs() > 0.25) {
+      return null;
+    }
+    return slope;
   }
 
-  // Xếp ưu tiên nhãn thanh toán; tuyệt đối không coi
-  // "HÓA ĐƠN THANH TOÁN" là nhãn tổng tiền.
-  int _labelPriority(String raw) {
-    final text = _normalizeLabel(raw);
-    if (text.contains('hoa don') ||
-        text.contains('so hd') ||
-        text.contains('giam gia') ||
-        text.contains('chiet khau') ||
-        text.contains('tien thua') ||
-        text.contains('tien tra lai') ||
-        text.contains('khach dua') ||
-        text.contains('don gia')) {
-      return 0;
-    }
-
-    if (RegExp(r't\s*\.\s*cong').hasMatch(text) ||
-        text.contains('tong cong') ||
-        text.contains('tong thanh toan') ||
-        text.contains('tong tien') ||
-        text.contains('phai tra') ||
-        text.contains('thuc tra') ||
-        text.contains('grand total') ||
-        text.contains('amount due')) {
-      return 5;
-    }
-    if (text.contains('tien mat')) return 4;
-    if (text.contains('thanh toan') ||
-        RegExp(r'\btotal\b').hasMatch(text)) {
-      return 3;
-    }
-    return 0;
-  }
-
-  // Chỉ xét số tiền có dấu phân cách hàng nghìn (225,000 hoặc 225.000).
-  // Không tự coi số hóa đơn 0002, giờ 235900 hay số lượng 2 là tiền.
-  List<_MoneyCandidate> _extractMoney(List<TextLine> lines) {
-    final moneyPattern = RegExp(r'\d{1,3}(?:[.,]\d{3})+');
-    final digitPattern = RegExp(r'\d');
-    final result = <_MoneyCandidate>[];
-
-    void addMatches(String text, Rect rect, TextLine line) {
-      for (final match in moneyPattern.allMatches(text)) {
-        // Không lấy một phần của số dài hoặc chuỗi có dấu phân cách lạ.
-        if (match.start > 0 &&
-            digitPattern.hasMatch(text[match.start - 1])) {
-          continue;
-        }
-        if (match.end < text.length &&
-            digitPattern.hasMatch(text[match.end])) {
-          continue;
-        }
-        final number = int.tryParse(
-          match.group(0)!.replaceAll(RegExp(r'[.,]'), ''),
-        );
-        if (number != null && number >= 1000 && number <= 999999999999) {
-          result.add(_MoneyCandidate(
-            amount: number,
-            rect: rect,
-            line: line,
-          ));
-        }
-      }
-    }
-
-    for (final line in lines) {
-      // Phần tử (element) cho vị trí chính xác hơn cả dòng OCR.
-      final before = result.length;
-      for (final element in line.elements) {
-        addMatches(element.text, element.boundingBox, line);
-      }
-      // Một số máy chia 225,000 thành nhiều element: dùng dòng dự phòng.
-      if (result.length == before) {
-        addMatches(line.text, line.boundingBox, line);
-      }
-    }
-    return result;
-  }
-
-  // Ghép nhãn "T.Cộng"/"TIỀN MẶT" với con số ở CÙNG HÀNG trên ảnh.
-  // ML Kit có thể đọc các cột theo thứ tự khác nhau trong recognized.text,
-  // vì vậy không dựa vào "dòng tiếp theo" như phiên bản cũ.
-  int? _suggestTotal(RecognizedText recognized) {
-    final lines = <TextLine>[
-      for (final block in recognized.blocks) ...block.lines,
+  List<ReceiptLine> _receiptLines(RecognizedText recognized) {
+    final lines = <ReceiptLine>[
+      for (final block in recognized.blocks)
+        for (final line in block.lines)
+          ReceiptLine(
+            line.text,
+            left: line.boundingBox.left,
+            top: line.boundingBox.top,
+            right: line.boundingBox.right,
+            bottom: line.boundingBox.bottom,
+            slope: _lineSlope(line),
+          ),
     ];
-    final amounts = _extractMoney(lines);
-    if (amounts.isEmpty) return null;
 
-    _MoneyCandidate? best;
-    var bestScore = -1;
+    return lines;
+  }
 
-    for (final label in lines) {
-      final priority = _labelPriority(label.text);
-      if (priority == 0) continue;
+  // Chỉ bật khi chạy debug với --dart-define=OCR_DEBUG=true.
+  // Không lưu log vào Firestore và không dùng với hóa đơn cá nhân chưa che.
+  static const _ocrDebug = bool.fromEnvironment('OCR_DEBUG');
 
-      for (final candidate in amounts) {
-        final sameLine = identical(candidate.line, label);
-        final verticalGap =
-            (candidate.rect.center.dy - label.boundingBox.center.dy).abs();
-        final lineHeight = label.boundingBox.height > candidate.rect.height
-            ? label.boundingBox.height
-            : candidate.rect.height;
-        final sameRow = verticalGap <= lineHeight * 0.75 + 7;
-        if (!sameLine && !sameRow) continue;
-        if (!sameLine && candidate.rect.right < label.boundingBox.left) {
-          continue;
-        }
+  void _logOcrLayout(RecognizedText recognized, int? suggestedAmount) {
+    if (!kDebugMode || !_ocrDebug) {
+      return;
+    }
 
-        // Nhãn T.Cộng ưu tiên hơn "tiền mặt", giá trị cùng dòng/cùng hàng.
-        final score = priority * 1000 +
-            (sameLine ? 50 : 0) +
-            (candidate.rect.center.dx > label.boundingBox.center.dx ? 15 : 0) -
-            verticalGap.round();
-        if (score > bestScore ||
-            (score == bestScore &&
-                (best == null || candidate.rect.right > best.rect.right))) {
-          bestScore = score;
-          best = candidate;
-        }
+    List<double> bounds(Rect rect) => [
+      rect.left,
+      rect.top,
+      rect.right,
+      rect.bottom,
+    ];
+
+    debugPrint('OCR_DEBUG BEGIN');
+    for (var b = 0; b < recognized.blocks.length; b++) {
+      final block = recognized.blocks[b];
+      for (var l = 0; l < block.lines.length; l++) {
+        final line = block.lines[l];
+        debugPrint(
+          'OCR_DEBUG ${jsonEncode({
+            'block': b,
+            'line': l,
+            'text': line.text,
+            'box': bounds(line.boundingBox),
+            'elements': [
+              for (final element in line.elements) {'text': element.text, 'box': bounds(element.boundingBox)},
+            ],
+          })}',
+        );
       }
     }
-    // Không có nhãn hợp lệ gắn với số tiền: để trống, không đoán bừa.
-    return best?.amount;
+    debugPrint('OCR_DEBUG END suggestedAmount=$suggestedAmount');
   }
 
   bool get _canConfirm {
-    final amount = int.tryParse(_amountController.text.trim());
+    final amount = _amountValue;
     return !_isProcessing &&
-        _recognizedText.isNotEmpty &&
+        _imagePath != null &&
+        !(_review?.isAdjustment ?? false) &&
         amount != null &&
         amount > 0 &&
-        amount <= 999999999999;
+        amount <= ReceiptParser.maxAmount;
   }
 
   Future<void> _pickAndRecognize(ImageSource source) async {
-    if (_isProcessing) return;
+    if (_isProcessing) {
+      return;
+    }
     setState(() => _isProcessing = true);
 
     try {
       final XFile? image = await _picker.pickImage(source: source);
-      if (!mounted || image == null) return;
+      if (!mounted || image == null) {
+        return;
+      }
 
-      setState(() {
-        _imagePath = image.path;
-        _recognizedText = '';
-        _scanMessage = '';
-        _amountController.clear();
-      });
+      _originalPath = image.path;
+      await _recognizePath(image.path);
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      if (_recognizedText.isEmpty && _imagePath != null) {
+        setState(() {
+          _scanMessage =
+              'Không thể nhận diện hóa đơn. Hãy thử lại hoặc nhập tay.';
+        });
+      }
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Không thể quét hóa đơn: $error')));
+    } finally {
+      if (mounted) {
+        setState(() => _isProcessing = false);
+      }
+    }
+  }
 
-      final inputImage = InputImage.fromFilePath(image.path);
-      final recognized = await _recognizer.processImage(inputImage);
-      if (!mounted) return;
+  int? get _amountValue =>
+      int.tryParse(_amountController.text.replaceAll('.', '').trim());
 
-      final text = recognized.text.trim();
-      final suggestedAmount = _suggestTotal(recognized);
-      setState(() {
-        _recognizedText = text;
-        if (suggestedAmount != null) {
-          _amountController.text = suggestedAmount.toString();
-          _scanMessage = 'Đã gợi ý tổng tiền. Hãy đối chiếu với ảnh trước khi lưu.';
-        } else {
-          _scanMessage = 'Chưa xác định chắc chắn tổng thanh toán. '
-              'Vui lòng nhập số tiền theo hóa đơn.';
+  void _setAmount(int amount) {
+    _amountController.text = formatReceiptMoney(amount);
+    _amountController.selection = TextSelection.collapsed(
+      offset: _amountController.text.length,
+    );
+  }
+
+  Future<void> _recognizePath(
+    String path, {
+    bool sameReceipt = false,
+    RecognizedText? preRecognized,
+  }) async {
+    final previous = ReceiptDetails(
+      merchant: _merchantController.text.trim().isEmpty
+          ? null
+          : _merchantController.text.trim(),
+      date: _receiptDate,
+      category: _category,
+    );
+    final priorAmountEdited = _amountEdited;
+    final previousAmount = _amountValue ?? _previousAmountCandidate;
+    // Only a user selection or a plausible prior automatic total can be
+    // offered again. Do not recycle arbitrary OCR quantities.
+    final reusableAmount =
+        previousAmount != null && (priorAmountEdited || previousAmount >= 1000);
+    final previousMerchantEdited = _merchantEdited;
+    final previousDateEdited = _dateEdited;
+    final previousCategoryEdited = _categoryEdited;
+    final allowMerge =
+        sameReceipt &&
+        _review != null &&
+        !_review!.multipleReceipts &&
+        !_review!.isAdjustment;
+    setState(() {
+      _imagePath = path;
+      _recognizedText = '';
+      _review = null;
+      _showAllOptions = false;
+      _optionsExpanded = false;
+      _scanMessage = 'Đang phân tích hóa đơn…';
+      _amountController.clear();
+      _merchantController.clear();
+      _receiptDate = null;
+      _dateEdited = false;
+      _merchantEdited = false;
+      _categoryEdited = false;
+      _keptMetadata = false;
+      _amountEdited = false;
+      _previousAmountCandidate = null;
+      _category = 'Khác';
+    });
+    final recognized =
+        preRecognized ??
+        await _recognizer.processImage(InputImage.fromFilePath(path));
+    if (!mounted) {
+      return;
+    }
+    final lines = _receiptLines(recognized);
+    final review = const ReceiptReviewParser().analyze(lines);
+    final details = const ReceiptDetailsParser().parse(lines);
+    final suggested = review.suggestedAmount;
+    final conflict =
+        allowMerge &&
+        reusableAmount &&
+        suggested != null &&
+        previousAmount != suggested;
+    final effectiveSuggestion = conflict ? null : suggested;
+    _logOcrLayout(recognized, suggested);
+    setState(() {
+      _recognizedText = recognized.text.trim();
+      _review = review;
+      // A multi-document image has no unique merchant/date. Never merge metadata.
+      if (!review.multipleReceipts && !review.isAdjustment) {
+        // An old amount is only an alternative, never an automatic total.
+        if (allowMerge &&
+            reusableAmount &&
+            previousAmount > 0 &&
+            previousAmount <= ReceiptParser.maxAmount &&
+            previousAmount != suggested) {
+          _previousAmountCandidate = previousAmount;
         }
-      });
+        final merged = mergeReceiptDetails(
+          previous,
+          details,
+          sameReceipt: allowMerge,
+          merchantEdited: previousMerchantEdited,
+          dateEdited: previousDateEdited,
+          categoryEdited: previousCategoryEdited,
+        );
+        _merchantController.text = merged.merchant ?? '';
+        _receiptDate = merged.date;
+        _category = merged.category;
+        _dateEdited = allowMerge && previousDateEdited;
+        _merchantEdited = allowMerge && previousMerchantEdited;
+        _categoryEdited = allowMerge && previousCategoryEdited;
+        _keptMetadata =
+            allowMerge &&
+            (previous.merchant != null ||
+                previous.date != null ||
+                previous.category != 'Khác');
+      }
+      if (review.isAdjustment) {
+        _scanMessage = 'Hóa đơn điều chỉnh giảm. Không tự ghi khoản chi. Quay lại màn hình giao dịch để xử lý thủ công.';
+      } else if (review.multipleReceipts) {
+        _scanMessage = 'Có dấu hiệu nhiều hóa đơn. Nên cắt riêng một hóa đơn, hoặc chỉ chọn số tiền của một tờ và tự điền thông tin.';
+      } else if (conflict) {
+        _scanMessage = 'Hai lần quét cho số tiền khác nhau. Hãy đối chiếu và chọn số đúng.';
+      } else if (effectiveSuggestion != null) {
+        _setAmount(effectiveSuggestion);
+        _amountEdited =
+            allowMerge &&
+            priorAmountEdited &&
+            previousAmount == effectiveSuggestion;
+        _scanMessage = 'Đã gợi ý tổng tiền. Hãy đối chiếu với ảnh.';
+      } else if (review.options.isNotEmpty) {
+        _scanMessage = 'Chưa chắc chắn tổng tiền. Chọn một ứng viên hoặc nhập tay sau khi đối chiếu.';
+      } else {
+        _scanMessage =
+            'Không có số tiền đủ rõ. Cắt ảnh, chọn ảnh rõ hơn hoặc nhập tay.';
+      }
+      _optionsExpanded =
+          (effectiveSuggestion == null || review.multipleReceipts) &&
+          !review.isAdjustment;
+    });
+  }
 
-      if (text.isEmpty) {
+  // Optional retry on the current single receipt, without losing the old result
+  // on a decoding/OCR failure. Never reuse data from a known multi-document image.
+  Future<void> _enhanceAndRecognize() async {
+    final path = _imagePath;
+    final prior = _review;
+    if (path == null ||
+        _isProcessing ||
+        (prior?.isAdjustment ?? false) ||
+        (prior?.multipleReceipts ?? false)) {
+      return;
+    }
+    setState(() => _isProcessing = true);
+    String? enhancedPath;
+    var retained = false;
+    try {
+      enhancedPath = await enhanceReceiptImage(path);
+      if (!mounted) {
+        return;
+      }
+      final recognized = await _recognizer.processImage(
+        InputImage.fromFilePath(enhancedPath),
+      );
+      if (!mounted) {
+        return;
+      }
+      final next = const ReceiptReviewParser().analyze(
+        _receiptLines(recognized),
+      );
+      if (!next.isAdjustment &&
+          !next.multipleReceipts &&
+          next.suggestedAmount == null &&
+          next.options.isEmpty &&
+          _amountValue != null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Không đọc được chữ. Hãy thử ảnh rõ hơn.')),
+          const SnackBar(
+            content: Text(
+              'Ảnh tăng tương phản chưa cho kết quả tốt hơn. Giữ kết quả trước đó.',
+            ),
+          ),
+        );
+        return;
+      }
+      _temporaryFiles.add(enhancedPath);
+      retained = true;
+      await _recognizePath(
+        enhancedPath,
+        sameReceipt: true,
+        preRecognized: recognized,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(
+        () => _scanMessage = 'Đã quét ảnh tăng tương phản. $_scanMessage',
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Không thể tăng tương phản hoặc quét lại. Hãy thử cắt vùng chữ hoặc chọn ảnh rõ hơn.',
+            ),
+          ),
         );
       }
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Không thể quét hóa đơn: $error')),
-      );
     } finally {
+      if (!retained && enhancedPath != null) {
+        try {
+          await File(enhancedPath).delete();
+        } catch (_) {
+          /* best effort */
+        }
+      }
       if (mounted) setState(() => _isProcessing = false);
     }
   }
 
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final date = await showDialog<DateTime>(
+      context: context,
+      builder: (_) => _ReceiptDateDialog(initial: _receiptDate, today: now),
+    );
+    if (!mounted || date == null) {
+      return;
+    }
+    setState(() {
+      _receiptDate = date;
+      _dateEdited = true;
+    });
+  }
+
+  Future<void> _restoreOriginal() async {
+    final path = _originalPath;
+    if (path == null || path == _imagePath || _isProcessing) {
+      return;
+    }
+    setState(() => _isProcessing = true);
+    try {
+      await _recognizePath(path);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _scanMessage = 'Không đọc được ảnh gốc. Hãy chọn lại ảnh.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isProcessing = false);
+      }
+    }
+  }
+
+  Future<void> _cropReceipt() async {
+    final path = _imagePath;
+    if (path == null || _isProcessing || (_review?.isAdjustment ?? false)) {
+      return;
+    }
+    var sameReceipt = false;
+    if (_review != null &&
+        !_review!.multipleReceipts &&
+        (_merchantController.text.trim().isNotEmpty ||
+            _receiptDate != null ||
+            _category != 'Khác' ||
+            _merchantEdited ||
+            _dateEdited ||
+            _categoryEdited ||
+            _amountValue != null ||
+            _previousAmountCandidate != null)) {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Mục đích cắt ảnh'),
+          content: const Text(
+            'Nếu chỉ cắt vùng tiền hoặc xoay cùng một hóa đơn, chọn Cùng hóa đơn để giữ thông tin. Nếu tách hóa đơn khác, chọn Tách hóa đơn / đọc lại để không dùng nhầm dữ liệu.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Hủy'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Tách hóa đơn / đọc lại'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Cùng hóa đơn'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null) {
+        return;
+      }
+      sameReceipt = choice;
+    }
+    final result = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => ReceiptCropScreen(path: path)),
+    );
+    if (!mounted || result == null) {
+      return;
+    }
+    _temporaryFiles.add(result);
+    setState(() => _isProcessing = true);
+    try {
+      final recognized = await _recognizer.processImage(
+        InputImage.fromFilePath(result),
+      );
+      if (!mounted) return;
+      await _recognizePath(
+        result,
+        sameReceipt: sameReceipt,
+        preRecognized: recognized,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _scanMessage = 'Không thể đọc ảnh đã chỉnh. Đang giữ kết quả trước; hãy thử lại.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isProcessing = false);
+      }
+    }
+  }
+
   void _confirm() {
-    final amount = int.tryParse(_amountController.text.trim());
-    if (_recognizedText.isEmpty || amount == null || amount <= 0 ||
-        amount > 999999999999) {
+    final amount = _amountValue;
+    if (!_canConfirm || amount == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vui lòng kiểm tra ảnh và nhập số tiền hợp lệ.')),
+        const SnackBar(
+          content: Text('Vui lòng kiểm tra ảnh và nhập số tiền hợp lệ.'),
+        ),
       );
       return;
     }
     Navigator.of(context).pop(
-      ReceiptScanResult(amount: amount, recognizedText: _recognizedText),
+      ReceiptScanResult(
+        amount: amount,
+        recognizedText: _recognizedText,
+        merchant: _merchantController.text.trim().isEmpty
+            ? null
+            : _merchantController.text.trim(),
+        receiptDate: _receiptDate,
+        category: _category,
+      ),
+    );
+  }
+
+  void _zoomReceipt() {
+    final path = _imagePath;
+    if (path == null) {
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: const Text('Đối chiếu hóa đơn'),
+              trailing: IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ),
+            SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.62,
+              child: InteractiveViewer(
+                maxScale: 5,
+                child: Center(
+                  child: Image.file(File(path), fit: BoxFit.contain),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOptions() {
+    final review = _review;
+    if (review == null || review.isAdjustment || review.options.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final options = _showAllOptions ? review.options : review.options.take(3);
+    final current = _amountValue;
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                current != null
+                    ? 'Chọn số tiền khác'
+                    : 'Chọn số tiền từ hóa đơn',
+              ),
+              trailing: Icon(
+                _optionsExpanded ? Icons.expand_less : Icons.expand_more,
+              ),
+              onTap: () => setState(() => _optionsExpanded = !_optionsExpanded),
+            ),
+            if (_optionsExpanded) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Các số dưới đây chỉ là ứng viên OCR; có thể gồm đơn giá, thuế hoặc mã số. Không phải tất cả đều là tổng tiền.',
+              ),
+              const SizedBox(height: 8),
+              for (final option in options)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  enabled: !_isProcessing,
+                  leading: Icon(
+                    current == option.amount
+                        ? Icons.check_circle
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text('${formatReceiptMoney(option.amount)} đ'),
+                  subtitle: Text(option.reason),
+                  onTap: _isProcessing
+                      ? null
+                      : () => setState(() {
+                          _setAmount(option.amount);
+                          _amountEdited = true;
+                          _scanMessage = review.multipleReceipts
+                              ? 'Có dấu hiệu nhiều hóa đơn. Chỉ xác nhận số tiền của một tờ.'
+                              : 'Đã chọn số tiền. Hãy kiểm tra ảnh trước khi xác nhận.';
+                        }),
+                ),
+              if (review.options.length > 3)
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _showAllOptions = !_showAllOptions),
+                  child: Text(
+                    _showAllOptions
+                        ? 'Thu gọn danh sách'
+                        : 'Xem tất cả (${review.options.length})',
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final hasImage = _imagePath != null;
+    final blocked = _review?.isAdjustment ?? false;
+    final multi = _review?.multipleReceipts ?? false;
+    final ready = hasImage && !_isProcessing && !blocked;
+    final amount = _amountValue;
+    final statusColor = blocked || multi
+        ? colors.error
+        : amount != null && amount > 0
+        ? colors.primary
+        : colors.onSurfaceVariant;
     return Scaffold(
-      appBar: AppBar(title: const Text('Quét hóa đơn OCR')),
+      appBar: AppBar(title: const Text('Quét hóa đơn thông minh')),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _canConfirm ? _confirm : null,
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text('Xác nhận thông tin hóa đơn'),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Chưa lưu giao dịch. Bạn sẽ kiểm tra và chọn ví ở bước sau.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ),
       body: SafeArea(
+        bottom: false,
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             const Text(
-              'Chọn ảnh hóa đơn rõ nét. Ứng dụng sẽ đọc chữ và gợi ý số tiền; '
-              'bạn luôn có thể sửa trước khi lưu.',
+              'Chụp hoặc chọn một hóa đơn rõ nét. Kiểm tra các thông tin gợi ý trước khi xác nhận.',
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
@@ -286,7 +708,7 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                     label: const Text('Chụp ảnh'),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 8),
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: _isProcessing
@@ -300,64 +722,451 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
             ),
             if (_isProcessing) ...[
               const SizedBox(height: 16),
-              const Center(child: CircularProgressIndicator()),
+              const LinearProgressIndicator(),
             ],
-            if (_imagePath != null) ...[
-              const SizedBox(height: 16),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.file(
-                  File(_imagePath!),
-                  height: 230,
-                  fit: BoxFit.contain,
+            if (hasImage) ...[
+              const SizedBox(height: 12),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    InkWell(
+                      onTap: _zoomReceipt,
+                      child: Image.file(
+                        File(_imagePath!),
+                        height: 190,
+                        fit: BoxFit.contain,
+                        width: double.infinity,
+                      ),
+                    ),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _zoomReceipt,
+                          icon: const Icon(Icons.zoom_in),
+                          label: const Text('Phóng to'),
+                        ),
+                        TextButton.icon(
+                          onPressed: _isProcessing || blocked
+                              ? null
+                              : _cropReceipt,
+                          icon: const Icon(Icons.crop_rotate),
+                          label: const Text('Cắt / xoay ảnh'),
+                        ),
+                        TextButton.icon(
+                          onPressed: _isProcessing || blocked || multi
+                              ? null
+                              : _enhanceAndRecognize,
+                          icon: const Icon(Icons.auto_fix_high),
+                          label: const Text('Tăng tương phản / quét lại'),
+                        ),
+                        if (_originalPath != null &&
+                            _originalPath != _imagePath)
+                          TextButton.icon(
+                            onPressed: _isProcessing ? null : _restoreOriginal,
+                            icon: const Icon(Icons.restore),
+                            label: const Text('Quét lại ảnh gốc'),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-            ],
-            const SizedBox(height: 20),
-            TextField(
-              controller: _amountController,
-              enabled: !_isProcessing,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(12),
-              ],
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                labelText: 'Tổng tiền (VND) - kiểm tra lại',
-                hintText: 'Ví dụ: 125000',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.payments_outlined),
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            blocked || multi
+                                ? Icons.warning_amber_rounded
+                                : amount != null && amount > 0
+                                ? Icons.check_circle_outline
+                                : Icons.info_outline,
+                            color: statusColor,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _scanMessage,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: statusColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _amountController,
+                        enabled: ready,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [ReceiptMoneyFormatter()],
+                        onChanged: (_) => setState(() {
+                          _amountEdited = true;
+                          _scanMessage = multi
+                              ? 'Có dấu hiệu nhiều hóa đơn. Chỉ nhập số tiền của một tờ.'
+                              : 'Số tiền do bạn nhập. Hãy đối chiếu với hóa đơn.';
+                        }),
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Tổng thanh toán',
+                          suffixText: '₫',
+                          hintText: '0',
+                          prefixIcon: Icon(Icons.payments_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      if (ready &&
+                          !multi &&
+                          _previousAmountCandidate != null &&
+                          amount != _previousAmountCandidate) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Số tiền từ lần quét trước của cùng hóa đơn (chưa được xác minh). Chỉ dùng lại sau khi đối chiếu ảnh.',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => setState(() {
+                            _setAmount(_previousAmountCandidate!);
+                            _amountEdited = true;
+                            _scanMessage = 'Đã chọn số tiền từ lần quét trước. Hãy đối chiếu trước khi xác nhận.';
+                          }),
+                          icon: const Icon(Icons.history),
+                          label: Text(
+                            'Dùng lại ${formatReceiptMoney(_previousAmountCandidate!)} đ',
+                          ),
+                        ),
+                      ],
+                      if (ready && !multi && amount == null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            'Nếu chữ đang nằm ngang hoặc lộn ngược, hãy xoay ảnh về chiều đọc bình thường rồi quét lại.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                      _buildOptions(),
+                    ],
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _scanMessage,
-              style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
-            ),
-            const SizedBox(height: 16),
-            const Text('Văn bản OCR:', style: TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            SelectableText(
-              _recognizedText.isEmpty
-                  ? 'Chưa có kết quả. Hãy chọn một ảnh hóa đơn.'
-                  : _recognizedText,
-            ),
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: _canConfirm ? _confirm : null,
-              icon: const Icon(Icons.check_circle_outline),
-              label: const Text('Xác nhận kết quả OCR'),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Bước này chưa ghi vào Firestore. Kết quả sẽ được chuyển '
-              'về màn hình Thêm giao dịch sau khi bạn xác nhận.',
-              style: TextStyle(fontSize: 12, color: Colors.grey),
-            ),
+              if (!blocked) ...[
+                const SizedBox(height: 12),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Thông tin hóa đơn',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (_keptMetadata)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Đã giữ thông tin từ lần quét trước của cùng hóa đơn. Hãy đối chiếu lại.',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        if (_merchantController.text.trim().isEmpty ||
+                            _receiptDate == null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Còn thông tin chưa xác định. Bạn có thể bổ sung hoặc để trống.',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _merchantController,
+                          enabled: ready,
+                          maxLength: 100,
+                          minLines: 1,
+                          maxLines: 3,
+                          decoration: const InputDecoration(
+                            labelText: 'Cửa hàng / chứng từ',
+                            hintText: 'Chưa xác định',
+                            prefixIcon: Icon(Icons.storefront_outlined),
+                            border: OutlineInputBorder(),
+                            counterText: '',
+                          ),
+                          onChanged: (_) =>
+                              setState(() => _merchantEdited = true),
+                        ),
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          key: ValueKey(_category),
+                          initialValue: _category,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Danh mục gợi ý',
+                            prefixIcon: Icon(Icons.category_outlined),
+                            border: OutlineInputBorder(),
+                          ),
+                          items: receiptCategories
+                              .map(
+                                (c) =>
+                                    DropdownMenuItem(value: c, child: Text(c)),
+                              )
+                              .toList(),
+                          onChanged: ready
+                              ? (value) {
+                                  if (value != null) {
+                                    setState(() {
+                                      _category = value;
+                                      _categoryEdited = true;
+                                    });
+                                  }
+                                }
+                              : null,
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: ready ? _pickDate : null,
+                          icon: const Icon(Icons.calendar_month_outlined),
+                          label: Text(
+                            _receiptDate == null
+                                ? 'Ngày hóa đơn · Nhập / chọn ngày'
+                                : 'Ngày hóa đơn: ${formatReceiptDate(_receiptDate!)}',
+                          ),
+                        ),
+                        if (_receiptDate != null)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _dateEdited ? 'Ngày do bạn chọn' : 'Ngày gợi ý từ OCR, hãy kiểm tra cả năm',
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: ready
+                                    ? () => setState(() {
+                                        _receiptDate = null;
+                                        _dateEdited = true;
+                                      })
+                                    : null,
+                                child: const Text('Bỏ ngày'),
+                              ),
+                            ],
+                          ),
+                        if (_receiptDate == null)
+                          Text(
+                            'Chưa đọc được ngày. Nhập dd/MM/yyyy hoặc chọn lịch.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Ghi chú gợi ý: ${_merchantController.text.trim().isEmpty ? 'Hóa đơn' : 'Hóa đơn: ${_merchantController.text.trim()}'}${_receiptDate == null ? '' : ' | ${formatReceiptDate(_receiptDate!)}'}',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ExpansionTile(
+                title: const Text('Chi tiết văn bản OCR'),
+                children: [
+                  if (_recognizedText.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: _recognizedText),
+                          );
+                          if (!context.mounted) {
+                            return;
+                          }
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Đã sao chép văn bản OCR'),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.copy_outlined),
+                        label: const Text('Sao chép'),
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: SelectableText(
+                        _recognizedText.isEmpty
+                            ? 'Chưa có văn bản nhận diện.'
+                            : _recognizedText,
+                        textAlign: TextAlign.left,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ] else ...[
+              const SizedBox(height: 28),
+              Icon(
+                Icons.receipt_long_outlined,
+                size: 64,
+                color: colors.outline,
+              ),
+              const SizedBox(height: 8),
+              const Text('Chưa chọn hóa đơn', textAlign: TextAlign.center),
+            ],
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ReceiptDateDialog extends StatefulWidget {
+  const _ReceiptDateDialog({required this.initial, required this.today});
+  final DateTime? initial;
+  final DateTime today;
+  @override
+  State<_ReceiptDateDialog> createState() => _ReceiptDateDialogState();
+}
+
+class _ReceiptDateDialogState extends State<_ReceiptDateDialog> {
+  late final TextEditingController _controller;
+  String? _error;
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(
+      text: widget.initial == null ? '' : formatReceiptDate(widget.initial!),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final date = parseManualReceiptDate(_controller.text, widget.today);
+    if (date == null) {
+      setState(() => _error = 'Nhập ngày hợp lệ, không ở tương lai.');
+      return;
+    }
+    Navigator.pop(context, date);
+  }
+
+  Future<void> _calendar() async {
+    final date = await showDatePicker(
+      context: context,
+      initialDate:
+          parseManualReceiptDate(_controller.text, widget.today) ??
+          widget.today,
+      firstDate: DateTime(1900),
+      lastDate: widget.today,
+      initialEntryMode: DatePickerEntryMode.calendarOnly,
+      helpText: 'Chọn ngày hóa đơn',
+      cancelText: 'Hủy',
+      confirmText: 'Chọn',
+    );
+    if (!mounted || date == null) {
+      return;
+    }
+    setState(() {
+      _controller.text = formatReceiptDate(date);
+      _error = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Ngày hóa đơn'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextField(
+          controller: _controller,
+          keyboardType: TextInputType.datetime,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[0-9/]')),
+            LengthLimitingTextInputFormatter(10),
+          ],
+          decoration: InputDecoration(
+            labelText: 'Ngày/tháng/năm',
+            hintText: '19/10/2023',
+            errorText: _error,
+            border: const OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => _submit(),
+        ),
+        const SizedBox(height: 8),
+        TextButton.icon(
+          onPressed: _calendar,
+          icon: const Icon(Icons.calendar_month),
+          label: const Text('Mở lịch'),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Hủy'),
+      ),
+      FilledButton(onPressed: _submit, child: const Text('Xác nhận')),
+    ],
+  );
+}
+
+class ReceiptMoneyFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final digits = newValue.text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length > 12) {
+      return oldValue;
+    }
+    if (digits.isEmpty) {
+      return const TextEditingValue();
+    }
+    final value = int.tryParse(digits);
+    if (value == null) {
+      return oldValue;
+    }
+    final formatted = formatReceiptMoney(value);
+    // Keep cursor near the edited digits, including deletion around separators.
+    final caret = newValue.selection.extentOffset
+        .clamp(0, newValue.text.length)
+        .toInt();
+    final rightDigits = newValue.text
+        .substring(caret)
+        .replaceAll(RegExp(r'[^0-9]'), '')
+        .length;
+    var offset = formatted.length;
+    var remaining = rightDigits;
+    while (offset > 0 && remaining > 0) {
+      offset--;
+      if (formatted[offset] != '.') {
+        remaining--;
+      }
+    }
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: offset),
     );
   }
 }

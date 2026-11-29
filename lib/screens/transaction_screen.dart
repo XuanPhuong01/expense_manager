@@ -1,16 +1,17 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+
 import '../services/transaction_service.dart';
 import 'receipt_scan_screen.dart';
+import '../utils/receipt_details.dart';
+import '../utils/receipt_duplicate.dart';
 
 class TransactionScreen extends StatefulWidget {
   const TransactionScreen({super.key});
 
   @override
-  State<TransactionScreen> createState() =>
-      _TransactionScreenState();
+  State<TransactionScreen> createState() => _TransactionScreenState();
 }
 
 class _TransactionScreenState extends State<TransactionScreen> {
@@ -26,6 +27,20 @@ class _TransactionScreenState extends State<TransactionScreen> {
   String _category = 'Ăn uống';
   String? _walletId;
   String? _walletName;
+  DateTime? _receiptDate;
+  String? _lastAutoNote;
+  bool _fromReceipt = false;
+  String? _receiptMerchant;
+
+  String get _noteForSave {
+    final note = _noteController.text.trim();
+    final date = _receiptDate;
+    if (date == null) {
+      return note;
+    }
+    final suffix = 'Ngày hóa đơn: ${formatReceiptDate(date)}';
+    return note.isEmpty ? suffix : '$note | $suffix';
+  }
 
   @override
   void dispose() {
@@ -36,7 +51,9 @@ class _TransactionScreenState extends State<TransactionScreen> {
 
   // Nhan ket qua OCR, chi dien du lieu vao form, KHONG ghi Firestore.
   Future<void> _scanReceipt() async {
-    if (_isSaving || _isScanning) return;
+    if (_isSaving || _isScanning) {
+      return;
+    }
     setState(() => _isScanning = true);
 
     try {
@@ -46,44 +63,39 @@ class _TransactionScreenState extends State<TransactionScreen> {
         ),
       );
 
-      if (!mounted || result == null) return;
+      if (!mounted || result == null) {
+        return;
+      }
 
-      // Hoa don mua hang la khoan chi. Khong tu doan danh muc tu OCR.
       setState(() {
-        if (_type != 'expense') {
-          _type = 'expense';
-          _category = 'Khác';
-        }
-        _amountController.text = result.amount.toString();
-
-        // Chi goi y ghi chu neu nguoi dung chua nhap.
-        // Khong dua toan bo noi dung hoa don (co the chua du lieu rieng tu)
-        // vao Firestore.
-        if (_noteController.text.trim().isEmpty) {
-          final lines = result.recognizedText
-              .split(RegExp(r'\r?\n'))
-              .map((line) => line.trim())
-              .where((line) => line.isNotEmpty)
-              .toList();
-          if (lines.isNotEmpty) {
-            final firstLine = lines.first;
-            final briefLine = firstLine.length > 170
-                ? firstLine.substring(0, 170)
-                : firstLine;
-            _noteController.text = 'Hóa đơn: $briefLine';
-          }
+        _fromReceipt = true;
+        _receiptMerchant = result.merchant;
+        _type = 'expense';
+        _category = receiptCategories.contains(result.category)
+            ? result.category
+            : 'Khác';
+        _amountController.text = formatReceiptMoney(result.amount);
+        _receiptDate = result.receiptDate;
+        final currentNote = _noteController.text.trim();
+        if (currentNote.isEmpty || currentNote == _lastAutoNote) {
+          final merchant = result.merchant?.trim() ?? '';
+          final nextNote = merchant.isEmpty ? 'Hóa đơn' : 'Hóa đơn: $merchant';
+          _noteController.text = nextNote;
+          _lastAutoNote = nextNote;
         }
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Đã điền số tiền từ OCR. Hãy kiểm tra số tiền, ví và danh mục trước khi lưu.',
+            'Đã điền thông tin hóa đơn. Hãy kiểm tra số tiền, ví, danh mục và ngày trước khi lưu.',
           ),
         ),
       );
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted) {
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Không thể mở màn quét hóa đơn: $error')),
       );
@@ -94,18 +106,21 @@ class _TransactionScreenState extends State<TransactionScreen> {
 
   // Xem trước thông tin giao dịch
   void _previewTransaction() {
-    if (_formKey.currentState?.validate() != true) return;
-
-    if (_walletId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vui lòng chọn ví')),
-      );
+    if (_formKey.currentState?.validate() != true) {
       return;
     }
 
-    final amount = int.tryParse(_amountController.text);
+    if (_walletId == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Vui lòng chọn ví')));
+      return;
+    }
 
-    if (amount == null || amount <= 0) return;
+    final amount = int.tryParse(_amountController.text.replaceAll('.', ''));
+
+    if (amount == null || amount <= 0) {
+      return;
+    }
 
     showDialog<void>(
       context: context,
@@ -115,17 +130,15 @@ class _TransactionScreenState extends State<TransactionScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Loại: ${_type == 'expense' ? 'Khoản chi' : 'Khoản thu'}',
-            ),
+            Text('Loại: ${_type == 'expense' ? 'Khoản chi' : 'Khoản thu'}'),
             const SizedBox(height: 8),
-            Text('Số tiền: $amount VND'),
+            Text('Số tiền: ${formatReceiptMoney(amount)} ₫'),
             const SizedBox(height: 8),
             Text('Ví: ${_walletName ?? 'Chưa chọn'}'),
             const SizedBox(height: 8),
             Text('Danh mục: $_category'),
             const SizedBox(height: 8),
-            Text('Ghi chú: ${_noteController.text.trim()}'),
+            Text('Ghi chú: $_noteForSave'),
             const SizedBox(height: 16),
             const Text(
               'Đây chỉ là bản xem trước. '
@@ -143,53 +156,174 @@ class _TransactionScreenState extends State<TransactionScreen> {
     );
   }
 
+  // Server read only, scoped to the signed-in account, across all wallets.
+  // A warning is advisory: identical amounts may be legitimate purchases.
+  Future<bool> _reviewDuplicate({
+    required String uid,
+    required int amount,
+    required String? merchant,
+    required DateTime? receiptDate,
+  }) async {
+    var high = 0;
+    var possible = 0;
+    var incomplete = false;
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('transactions')
+          .where('amount', isEqualTo: amount)
+          .limit(201)
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 12));
+      incomplete =
+          snapshot.docs.length > 200 ||
+          snapshot.metadata.hasPendingWrites ||
+          snapshot.metadata.isFromCache;
+      final now = DateTime.now();
+      for (final doc in snapshot.docs.take(200)) {
+        final data = doc.data();
+        final created = data['createdAt'];
+        final risk = receiptDuplicateRisk(
+          amount: amount,
+          type: 'expense',
+          merchant: merchant,
+          receiptDate: receiptDate,
+          existing: data,
+          existingCreatedAt: created is Timestamp ? created.toDate() : null,
+          now: now,
+        );
+        if (risk == ReceiptDuplicateRisk.high) {
+          high++;
+        }
+        if (risk == ReceiptDuplicateRisk.possible) {
+          possible++;
+        }
+      }
+    } catch (_) {
+      incomplete = true;
+    }
+    if (!mounted) {
+      return false;
+    }
+    if (high == 0 && possible == 0 && !incomplete) {
+      return true;
+    }
+    final messages = <String>[
+      if (high > 0)
+        'Có $high giao dịch cùng số tiền, cửa hàng và ngày hóa đơn.',
+      if (possible > 0) 'Có $possible giao dịch có dấu hiệu tương tự.',
+      if (incomplete) 'Chưa kiểm tra được đầy đủ dữ liệu trên máy chủ. Hãy kiểm tra lịch sử trước khi quyết định.',
+      'Số tiền: ${formatReceiptMoney(amount)} đ. Đây là cảnh báo, không khẳng định hai hóa đơn giống nhau.',
+    ];
+    return await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(
+              high + possible > 0
+                  ? 'Có thể trùng hóa đơn'
+                  : 'Chưa kiểm tra được hóa đơn trùng',
+            ),
+            scrollable: true,
+            content: Text(messages.join('\n\n')),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Quay lại kiểm tra'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Vẫn lưu giao dịch'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
   // Lưu giao dịch vào Firebase
   Future<void> _saveTransaction() async {
-    if (_isSaving || _isScanning) return;
-
-    if (_formKey.currentState?.validate() != true) return;
-
-    if (_walletId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vui lòng chọn ví')),
-      );
+    if (_isSaving || _isScanning) {
       return;
     }
 
-    final amount = int.tryParse(_amountController.text.trim());
+    if (_formKey.currentState?.validate() != true) {
+      return;
+    }
 
-    if (amount == null || amount <= 0) return;
+    if (_walletId == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Vui lòng chọn ví')));
+      return;
+    }
 
+    final amount = int.tryParse(
+      _amountController.text.replaceAll('.', '').trim(),
+    );
+
+    if (amount == null || amount <= 0) {
+      return;
+    }
+
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      return;
+    }
+    final walletId = _walletId!;
+    final type = _type;
+    final category = _category;
+    final note = _noteForSave;
+    final receiptDate = _receiptDate;
+    final merchant = _receiptMerchant;
+    final checkReceipt = _fromReceipt && type == 'expense';
+    FocusScope.of(context).unfocus();
     setState(() {
       _isSaving = true;
     });
 
     try {
+      if (checkReceipt) {
+        final proceed = await _reviewDuplicate(
+          uid: uid,
+          amount: amount,
+          merchant: merchant,
+          receiptDate: receiptDate,
+        );
+        if (!mounted || !proceed) {
+          return;
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      if (FirebaseAuth.instance.currentUser?.uid != uid) {
+        throw StateError('Phiên đăng nhập đã thay đổi. Vui lòng thử lại.');
+      }
       await TransactionService().addTransaction(
-        walletId: _walletId!,
-        type: _type,
+        walletId: walletId,
+        type: type,
         amount: amount,
-        category: _category,
-        note: _noteController.text,
+        category: category,
+        note: note,
       );
 
-      if (!mounted) return;
+      if (!mounted) {
+        return;
+      }
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Lưu giao dịch thành công!'),
-        ),
+        const SnackBar(content: Text('Lưu giao dịch thành công!')),
       );
 
       Navigator.pop(context, true);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) {
+        return;
+      }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Lưu giao dịch thất bại: $e'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Lưu giao dịch thất bại: $e')));
     } finally {
       if (mounted) {
         setState(() {
@@ -204,9 +338,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
     final user = FirebaseAuth.instance.currentUser;
 
     if (user == null) {
-      return const Scaffold(
-        body: Center(child: Text('Vui lòng đăng nhập')),
-      );
+      return const Scaffold(body: Center(child: Text('Vui lòng đăng nhập')));
     }
 
     final wallets = FirebaseFirestore.instance
@@ -215,251 +347,257 @@ class _TransactionScreenState extends State<TransactionScreen> {
         .collection('wallets');
 
     final categories = _type == 'expense'
-        ? [
-            'Ăn uống',
-            'Di chuyển',
-            'Mua sắm',
-            'Học tập',
-            'Sức khỏe',
-            'Khác',
-          ]
-        : [
-            'Lương',
-            'Thưởng',
-            'Được tặng',
-            'Thu nhập khác',
-          ];
+        ? ['Ăn uống', 'Di chuyển', 'Mua sắm', 'Học tập', 'Sức khỏe', 'Khác']
+        : ['Lương', 'Thưởng', 'Được tặng', 'Thu nhập khác'];
 
     return Scaffold(
       backgroundColor: const Color(0xFFF4F7FF),
-      appBar: AppBar(
-        title: const Text('Thêm giao dịch'),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Card(
-          color: Colors.white,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Loại giao dịch',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
+      appBar: AppBar(title: const Text('Thêm giao dịch')),
+      body: AbsorbPointer(
+        absorbing: _isSaving,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Card(
+            color: Colors.white,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Loại giao dịch',
+                      style: TextStyle(fontWeight: FontWeight.bold),
                     ),
-                  ),
 
-                  const SizedBox(height: 12),
+                    const SizedBox(height: 12),
 
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(
-                        value: 'expense',
-                        label: Text('Khoản chi'),
-                        icon: Icon(Icons.arrow_upward),
-                      ),
-                      ButtonSegment(
-                        value: 'income',
-                        label: Text('Khoản thu'),
-                        icon: Icon(Icons.arrow_downward),
-                      ),
-                    ],
-                    selected: {_type},
-                    onSelectionChanged: (values) {
-                      setState(() {
-                        _type = values.first;
-                        _category = _type == 'expense'
-                            ? 'Ăn uống'
-                            : 'Lương';
-                      });
-                    },
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // Nhập số tiền
-                  TextFormField(
-                    controller: _amountController,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(12),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: 'Số tiền (VND)',
-                      prefixIcon: Icon(Icons.payments_outlined),
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (value) {
-                      final amount = int.tryParse(value ?? '');
-
-                      if (amount == null || amount <= 0) {
-                        return 'Nhập số tiền lớn hơn 0';
-                      }
-
-                      return null;
-                    },
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  // OCR ho tro dien so tien, nguoi dung van xac nhan truoc khi luu.
-                  OutlinedButton.icon(
-                    onPressed: (_isSaving || _isScanning) ? null : _scanReceipt,
-                    icon: _isScanning
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.document_scanner_outlined),
-                    label: Text(
-                      _isScanning ? 'Đang mở quét hóa đơn...' : 'Quét hóa đơn (OCR)',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Chọn/chụp ảnh hóa đơn, kiểm tra số tiền nhận dạng rồi tiếp tục.',
-                    style: TextStyle(fontSize: 12, color: Colors.black54),
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // Chọn ví từ Firestore
-                  StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    stream: wallets.snapshots(),
-                    builder: (context, snapshot) {
-                      if (snapshot.hasError) {
-                        return const Text('Không thể tải ví');
-                      }
-
-                      if (!snapshot.hasData) {
-                        return const LinearProgressIndicator();
-                      }
-
-                      final docs = snapshot.data!.docs;
-
-                      if (docs.isEmpty) {
-                        return const Text(
-                          'Bạn cần tạo ví trước khi thêm giao dịch.',
-                        );
-                      }
-
-                      return DropdownButtonFormField<String>(
-                        initialValue: _walletId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Chọn ví',
-                          prefixIcon: Icon(
-                            Icons.account_balance_wallet,
-                          ),
-                          border: OutlineInputBorder(),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'expense',
+                          label: Text('Khoản chi'),
+                          icon: Icon(Icons.arrow_upward),
                         ),
-                        items: docs.map((doc) {
-                          return DropdownMenuItem<String>(
-                            value: doc.id,
-                            child: Text(
-                              doc.data()['name'] as String? ?? 'Ví',
-                            ),
+                        ButtonSegment(
+                          value: 'income',
+                          label: Text('Khoản thu'),
+                          icon: Icon(Icons.arrow_downward),
+                        ),
+                      ],
+                      selected: {_type},
+                      onSelectionChanged: (values) {
+                        setState(() {
+                          _type = values.first;
+                          _category = _type == 'expense' ? 'Ăn uống' : 'Lương';
+                        });
+                      },
+                    ),
+
+                    const SizedBox(height: 20),
+
+                    // Nhập số tiền
+                    TextFormField(
+                      controller: _amountController,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [ReceiptMoneyFormatter()],
+                      decoration: const InputDecoration(
+                        labelText: 'Số tiền (VND)',
+                        prefixIcon: Icon(Icons.payments_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (value) {
+                        final amount = int.tryParse(
+                          (value ?? '').replaceAll('.', ''),
+                        );
+
+                        if (amount == null || amount <= 0) {
+                          return 'Nhập số tiền lớn hơn 0';
+                        }
+
+                        return null;
+                      },
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    // OCR ho tro dien so tien, nguoi dung van xac nhan truoc khi luu.
+                    OutlinedButton.icon(
+                      onPressed: (_isSaving || _isScanning)
+                          ? null
+                          : _scanReceipt,
+                      icon: _isScanning
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.document_scanner_outlined),
+                      label: Text(
+                        _isScanning
+                            ? 'Đang mở quét hóa đơn...'
+                            : 'Quét hóa đơn (OCR)',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Chọn/chụp ảnh hóa đơn, kiểm tra số tiền nhận dạng rồi tiếp tục.',
+                      style: TextStyle(fontSize: 12, color: Colors.black54),
+                    ),
+
+                    const SizedBox(height: 20),
+
+                    // Chọn ví từ Firestore
+                    StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: wallets.snapshots(),
+                      builder: (context, snapshot) {
+                        if (snapshot.hasError) {
+                          return const Text('Không thể tải ví');
+                        }
+
+                        if (!snapshot.hasData) {
+                          return const LinearProgressIndicator();
+                        }
+
+                        final docs = snapshot.data!.docs;
+
+                        if (docs.isEmpty) {
+                          return const Text(
+                            'Bạn cần tạo ví trước khi thêm giao dịch.',
                           );
-                        }).toList(),
-                        onChanged: (value) {
-                          setState(() {
-                            _walletId = value;
+                        }
 
-                            if (value != null) {
-                              final selected = docs.firstWhere(
-                                (doc) => doc.id == value,
-                              );
+                        return DropdownButtonFormField<String>(
+                          initialValue: _walletId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Chọn ví',
+                            prefixIcon: Icon(Icons.account_balance_wallet),
+                            border: OutlineInputBorder(),
+                          ),
+                          items: docs.map((doc) {
+                            return DropdownMenuItem<String>(
+                              value: doc.id,
+                              child: Text(
+                                doc.data()['name'] as String? ?? 'Ví',
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (value) {
+                            setState(() {
+                              _walletId = value;
 
-                              _walletName =
-                                  selected.data()['name'] as String? ??
-                                      'Ví';
+                              if (value != null) {
+                                final selected = docs.firstWhere(
+                                  (doc) => doc.id == value,
+                                );
+
+                                _walletName =
+                                    selected.data()['name'] as String? ?? 'Ví';
+                              }
+                            });
+                          },
+                          validator: (value) {
+                            if (value == null) {
+                              return 'Vui lòng chọn ví';
                             }
-                          });
-                        },
-                        validator: (value) {
-                          if (value == null) {
-                            return 'Vui lòng chọn ví';
-                          }
 
-                          return null;
-                        },
-                      );
-                    },
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // Chọn danh mục
-                  DropdownButtonFormField<String>(
-                    key: ValueKey(_type),
-                    initialValue: _category,
-                    decoration: const InputDecoration(
-                      labelText: 'Danh mục',
-                      prefixIcon: Icon(Icons.category_outlined),
-                      border: OutlineInputBorder(),
+                            return null;
+                          },
+                        );
+                      },
                     ),
-                    items: categories.map((category) {
-                      return DropdownMenuItem<String>(
-                        value: category,
-                        child: Text(category),
-                      );
-                    }).toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        setState(() => _category = value);
-                      }
-                    },
-                  ),
 
-                  const SizedBox(height: 20),
+                    const SizedBox(height: 20),
 
-                  // Ghi chú
-                  TextFormField(
-                    controller: _noteController,
-                    maxLength: 200,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Ghi chú',
-                      hintText: 'Ví dụ: Ăn trưa',
-                      prefixIcon: Icon(Icons.edit_note),
-                      border: OutlineInputBorder(),
+                    // Chọn danh mục
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('$_type-$_category'),
+                      initialValue: _category,
+                      decoration: const InputDecoration(
+                        labelText: 'Danh mục',
+                        prefixIcon: Icon(Icons.category_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                      items: categories.map((category) {
+                        return DropdownMenuItem<String>(
+                          value: category,
+                          child: Text(category),
+                        );
+                      }).toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setState(() => _category = value);
+                        }
+                      },
                     ),
-                  ),
 
-                  const SizedBox(height: 20),
+                    const SizedBox(height: 20),
 
-                  // Nút xem trước
-                  FilledButton.icon(
-                    onPressed: _previewTransaction,
-                    icon: const Icon(Icons.visibility_outlined),
-                    label: const Text('Xem trước giao dịch'),
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  // Nút lưu giao dịch
-                  FilledButton.icon(
-                    onPressed: (_isSaving || _isScanning) ? null : _saveTransaction,
-                    icon: _isSaving
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                            ),
-                          )
-                        : const Icon(Icons.save_outlined),
-                    label: Text(
-                      _isSaving ? 'Đang lưu...' : 'Lưu giao dịch',
+                    if (_receiptDate != null) ...[
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.calendar_today_outlined),
+                        title: Text(
+                          'Ngày hóa đơn: ${formatReceiptDate(_receiptDate!)}',
+                        ),
+                        subtitle: const Text(
+                          'Lưu trong ghi chú; không đổi ngày tạo giao dịch.',
+                        ),
+                        trailing: IconButton(
+                          tooltip: 'Bỏ ngày hóa đơn',
+                          onPressed: _isSaving
+                              ? null
+                              : () => setState(() => _receiptDate = null),
+                          icon: const Icon(Icons.clear),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    // Ghi chú
+                    TextFormField(
+                      controller: _noteController,
+                      maxLength: 200,
+                      maxLines: 2,
+                      validator: (_) => _noteForSave.length > 200
+                          ? 'Ghi chú cùng ngày hóa đơn không được quá 200 ký tự'
+                          : null,
+                      decoration: const InputDecoration(
+                        labelText: 'Ghi chú',
+                        hintText: 'Ví dụ: Ăn trưa',
+                        prefixIcon: Icon(Icons.edit_note),
+                        border: OutlineInputBorder(),
+                      ),
                     ),
-                  ),
-                ],
+
+                    const SizedBox(height: 20),
+
+                    // Nút xem trước
+                    FilledButton.icon(
+                      onPressed: _previewTransaction,
+                      icon: const Icon(Icons.visibility_outlined),
+                      label: const Text('Xem trước giao dịch'),
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    // Nút lưu giao dịch
+                    FilledButton.icon(
+                      onPressed: (_isSaving || _isScanning)
+                          ? null
+                          : _saveTransaction,
+                      icon: _isSaving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.save_outlined),
+                      label: Text(_isSaving ? 'Đang lưu...' : 'Lưu giao dịch'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
