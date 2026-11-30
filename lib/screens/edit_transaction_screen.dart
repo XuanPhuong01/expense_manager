@@ -1,5 +1,9 @@
+import '../theme/app_theme.dart';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
+import '../utils/receipt_details.dart';
+import 'receipt_scan_screen.dart' show ReceiptMoneyFormatter;
 
 import '../services/transaction_maintenance_service.dart';
 
@@ -26,10 +30,18 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
   bool _saving = false;
 
   static const _expenseCategories = [
-    'Ăn uống', 'Di chuyển', 'Mua sắm', 'Học tập', 'Sức khỏe', 'Khác',
+    'Ăn uống',
+    'Di chuyển',
+    'Mua sắm',
+    'Học tập',
+    'Sức khỏe',
+    'Khác',
   ];
   static const _incomeCategories = [
-    'Lương', 'Thưởng', 'Được tặng', 'Thu nhập khác',
+    'Lương',
+    'Thưởng',
+    'Được tặng',
+    'Thu nhập khác',
   ];
 
   @override
@@ -37,10 +49,11 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
     super.initState();
     final data = widget.initialData;
     _type = data['type'] == 'income' ? 'income' : 'expense';
-    _category = (data['category'] as String?) ??
+    _category =
+        (data['category'] as String?) ??
         (_type == 'expense' ? 'Khác' : 'Thu nhập khác');
     _amountController = TextEditingController(
-      text: ((data['amount'] as num?) ?? 0).toInt().toString(),
+      text: formatReceiptMoney(((data['amount'] as num?) ?? 0).toInt()),
     );
     _noteController = TextEditingController(
       text: (data['note'] as String?) ?? '',
@@ -56,7 +69,9 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
 
   Future<void> _save() async {
     if (_saving || _formKey.currentState?.validate() != true) return;
-    final amount = int.tryParse(_amountController.text.trim());
+    final amount = int.tryParse(
+      _amountController.text.replaceAll('.', '').trim(),
+    );
     if (amount == null) return;
     setState(() => _saving = true);
     try {
@@ -81,16 +96,14 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final choices = _type == 'expense'
-        ? _expenseCategories
-        : _incomeCategories;
+    final choices = _type == 'expense' ? _expenseCategories : _incomeCategories;
     // Giữ danh mục cũ nếu giao dịch đã tạo bằng bản app khác.
     final categories = choices.contains(_category)
         ? choices
         : <String>[_category, ...choices];
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F7FF),
+      backgroundColor: AppColors.background,
       appBar: AppBar(title: const Text('Sửa giao dịch')),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
@@ -103,46 +116,50 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('Loại giao dịch',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  const Text(
+                    'Loại giao dịch',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
                   const SizedBox(height: 12),
                   SegmentedButton<String>(
                     segments: const [
                       ButtonSegment(
                         value: 'expense',
                         label: Text('Khoản chi'),
+                        icon: Icon(Icons.arrow_upward),
                       ),
                       ButtonSegment(
                         value: 'income',
                         label: Text('Khoản thu'),
+                        icon: Icon(Icons.arrow_downward),
                       ),
                     ],
                     selected: {_type},
                     onSelectionChanged: _saving
                         ? null
                         : (value) => setState(() {
-                              _type = value.first;
-                              _category = _type == 'expense'
-                                  ? 'Ăn uống'
-                                  : 'Lương';
-                            }),
+                            _type = value.first;
+                            _category = _type == 'expense'
+                                ? 'Ăn uống'
+                                : 'Lương';
+                          }),
                   ),
                   const SizedBox(height: 20),
                   TextFormField(
                     controller: _amountController,
                     enabled: !_saving,
                     keyboardType: TextInputType.number,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(12),
-                    ],
+                    inputFormatters: [ReceiptMoneyFormatter()],
                     decoration: const InputDecoration(
                       labelText: 'Số tiền (VND)',
-                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.payments_outlined),
                     ),
                     validator: (value) {
-                      final amount = int.tryParse(value ?? '');
-                      if (amount == null || amount <= 0 ||
+                      final amount = int.tryParse(
+                        (value ?? '').replaceAll('.', ''),
+                      );
+                      if (amount == null ||
+                          amount <= 0 ||
                           amount > 999999999999) {
                         return 'Hãy nhập số tiền hợp lệ';
                       }
@@ -156,12 +173,16 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
                     isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Danh mục',
-                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.category_outlined),
                     ),
-                    items: categories.map((category) => DropdownMenuItem(
-                          value: category,
-                          child: Text(category),
-                        )).toList(),
+                    items: categories
+                        .map(
+                          (category) => DropdownMenuItem(
+                            value: category,
+                            child: Text(category),
+                          ),
+                        )
+                        .toList(),
                     onChanged: _saving
                         ? null
                         : (value) => setState(() => _category = value!),
@@ -174,7 +195,7 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
                     maxLines: 3,
                     decoration: const InputDecoration(
                       labelText: 'Ghi chú',
-                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.notes_outlined),
                     ),
                   ),
                   const SizedBox(height: 10),

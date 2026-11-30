@@ -821,7 +821,6 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                           suffixText: '₫',
                           hintText: '0',
                           prefixIcon: Icon(Icons.payments_outlined),
-                          border: OutlineInputBorder(),
                         ),
                       ),
                       if (ready &&
@@ -900,7 +899,7 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                             labelText: 'Cửa hàng / chứng từ',
                             hintText: 'Chưa xác định',
                             prefixIcon: Icon(Icons.storefront_outlined),
-                            border: OutlineInputBorder(),
+
                             counterText: '',
                           ),
                           onChanged: (_) =>
@@ -914,7 +913,6 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                           decoration: const InputDecoration(
                             labelText: 'Danh mục gợi ý',
                             prefixIcon: Icon(Icons.category_outlined),
-                            border: OutlineInputBorder(),
                           ),
                           items: receiptCategories
                               .map(
@@ -1108,7 +1106,6 @@ class _ReceiptDateDialogState extends State<_ReceiptDateDialog> {
             labelText: 'Ngày/tháng/năm',
             hintText: '19/10/2023',
             errorText: _error,
-            border: const OutlineInputBorder(),
           ),
           onSubmitted: (_) => _submit(),
         ),

@@ -1,3 +1,5 @@
+import '../theme/app_theme.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -22,10 +24,10 @@ class _BudgetCategory {
 }
 
 class _BudgetScreenState extends State<BudgetScreen> {
-  static const _blue = Color(0xFF4361EE);
-  static const _background = Color(0xFFF4F7FF);
-  static const _green = Color(0xFF139B72);
-  static const _red = Color(0xFFE65A67);
+  static const _blue = AppColors.primary;
+  static const _background = AppColors.background;
+  static const _green = AppColors.income;
+  static const _red = AppColors.expense;
 
   static const _categories = <_BudgetCategory>[
     _BudgetCategory('food', 'Ăn uống', Icons.restaurant_outlined),
@@ -177,7 +179,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   const SizedBox(height: 6),
                   const Text(
                     'Số đã chi tự động tính từ giao dịch trong tháng.',
-                    style: TextStyle(color: Color(0xFF718096), fontSize: 12),
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 12),
                   for (final category in _categories) ...[
@@ -193,7 +195,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     'Ngân sách là hạn mức dự kiến. Số đã chi lấy từ các '
                     'giao dịch, không trừ trực tiếp vào hạn mức và không '
                     'tính số dư ban đầu của ví là thu nhập.',
-                    style: TextStyle(color: Color(0xFF718096), fontSize: 12),
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
                 ],
               );
@@ -248,7 +250,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
         : null;
     return Container(
       decoration: BoxDecoration(
-        gradient: const LinearGradient(colors: [Color(0xFF283E87), _blue]),
+        gradient: const LinearGradient(colors: [AppColors.deepBlue, _blue]),
         borderRadius: BorderRadius.circular(22),
       ),
       padding: const EdgeInsets.all(20),
@@ -366,7 +368,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
             Row(
               children: [
                 CircleAvatar(
-                  backgroundColor: const Color(0xFFE9EEFF),
+                  backgroundColor: AppColors.primarySoft,
                   child: Icon(category.icon, color: _blue),
                 ),
                 const SizedBox(width: 10),
@@ -386,7 +388,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                             ? 'Chưa đặt hạn mức • Đã chi ${_money(spent)}'
                             : 'Đã chi ${_money(spent)} / ${_money(limit)}',
                         style: const TextStyle(
-                          color: Color(0xFF718096),
+                          color: AppColors.muted,
                           fontSize: 12,
                         ),
                       ),
@@ -447,7 +449,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 const Text(
                   'Có nguy cơ vượt hạn mức nếu tiếp tục chi theo mức trung bình hiện tại.',
                   style: TextStyle(
-                    color: Color(0xFFB26A00),
+                    color: AppColors.warning,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -481,7 +483,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
               const SizedBox(height: 10),
               const Text(
                 'Có chi tiêu nhưng chưa đặt hạn mức cho danh mục này.',
-                style: TextStyle(color: Color(0xFFB26A00), fontSize: 12),
+                style: TextStyle(color: AppColors.warning, fontSize: 12),
               ),
             ],
           ],
@@ -539,7 +541,6 @@ class _BudgetEditorDialogState extends State<_BudgetEditorDialog> {
           decoration: const InputDecoration(
             labelText: 'Hạn mức (VND)',
             hintText: 'Ví dụ: 500000',
-            border: OutlineInputBorder(),
           ),
           validator: (value) {
             final amount = int.tryParse(value ?? '');

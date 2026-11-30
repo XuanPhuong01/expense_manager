@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../models/transaction_model.dart';
 import '../services/report_export_service.dart';
+import '../theme/app_theme.dart';
 
 // Man hinh thong ke su dung du lieu giao dich that tu Firestore.
 // Khong tinh initialBalance thanh thu nhap trong thang.
@@ -17,12 +18,10 @@ class StatisticsScreen extends StatefulWidget {
 }
 
 class _StatisticsScreenState extends State<StatisticsScreen> {
-  static const _blue = Color(0xFF4361EE);
-  static const _green = Color(0xFF139B72);
-  static const _red = Color(0xFFE65A67);
-  static const _ink = Color(0xFF19243A);
-  static const _muted = Color(0xFF718096);
-  static const _background = Color(0xFFF4F7FF);
+  static const _blue = AppColors.primary;
+  static const _ink = AppColors.ink;
+  static const _muted = AppColors.muted;
+  static const _background = AppColors.background;
   static const _categoryColors = <Color>[
     Color(0xFF5474F5),
     Color(0xFFF5A34B),
@@ -35,6 +34,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   String? _selectedWalletId;
   bool _isExporting = false;
+  String? _selectedCategory;
 
   String _money(int value) {
     final negative = value < 0;
@@ -48,6 +48,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
 
   void _changeMonth(int months) {
     setState(() {
+      _selectedCategory = null;
       _selectedMonth = DateTime(
         _selectedMonth.year,
         _selectedMonth.month + months,
@@ -64,7 +65,9 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       );
     }
 
-    final userRef = FirebaseFirestore.instance.collection('users').doc(user.uid);
+    final userRef = FirebaseFirestore.instance
+        .collection('users')
+        .doc(user.uid);
     final start = DateTime(_selectedMonth.year, _selectedMonth.month);
     final end = DateTime(_selectedMonth.year, _selectedMonth.month + 1);
 
@@ -78,7 +81,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     return Scaffold(
       backgroundColor: _background,
       appBar: AppBar(
-        title: const Text('Thống kê thu chi', style: TextStyle(fontWeight: FontWeight.w700)),
+        title: const Text(
+          'Thống kê thu chi',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
         backgroundColor: _background,
         surfaceTintColor: Colors.transparent,
       ),
@@ -93,19 +99,23 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
           }
 
           final wallets = walletsSnapshot.data!.docs;
-          final chosenWalletId = _selectedWalletId != null &&
+          final chosenWalletId =
+              _selectedWalletId != null &&
                   wallets.any((wallet) => wallet.id == _selectedWalletId)
               ? _selectedWalletId
               : null;
 
           return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            key: ValueKey(start),
             stream: transactionsStream,
             builder: (context, transactionsSnapshot) {
               if (transactionsSnapshot.hasError) {
                 return const Center(
                   child: Padding(
                     padding: EdgeInsets.all(24),
-                    child: Text('Không thể tải thống kê. Hãy kiểm tra mạng và quyền Firestore.'),
+                    child: Text(
+                      'Không thể tải thống kê. Hãy kiểm tra mạng và quyền Firestore.',
+                    ),
                   ),
                 );
               }
@@ -117,8 +127,16 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
               for (final doc in transactionsSnapshot.data!.docs) {
                 try {
                   final item = MoneyTransaction.fromDocument(doc);
-                  if (chosenWalletId == null || item.walletId == chosenWalletId) {
-                    items.add(item);
+                  if (chosenWalletId == null ||
+                      item.walletId == chosenWalletId) {
+                    final date = item.createdAt?.toLocal();
+                    if (date != null &&
+                        !date.isBefore(start) &&
+                        date.isBefore(end) &&
+                        item.amount > 0 &&
+                        (item.isIncome || item.isExpense)) {
+                      items.add(item);
+                    }
                   }
                 } catch (_) {
                   // Bo qua document sai cau truc; khong lam hong ca man hinh.
@@ -131,25 +149,49 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 children: [
                   _buildFilters(wallets, chosenWalletId),
                   const SizedBox(height: 12),
+                  if (transactionsSnapshot.data!.metadata.isFromCache ||
+                      transactionsSnapshot.data!.metadata.hasPendingWrites) ...[
+                    const Text(
+                      'Dữ liệu tạm thời, đang chờ đồng bộ.',
+                      style: TextStyle(color: AppColors.warning, fontSize: 12),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  _buildHero(report),
+                  const SizedBox(height: 12),
+                  _buildComparisonAction(userRef, chosenWalletId, {
+                    for (final doc in wallets)
+                      doc.id: (doc.data()['name'] as String?) ?? 'Ví',
+                  }),
+                  const SizedBox(height: 12),
                   _buildExportButtons(
                     wallets: wallets,
                     chosenWalletId: chosenWalletId,
                     transactions: transactionsSnapshot.data!,
                   ),
                   const SizedBox(height: 18),
-                  _buildHero(report),
-                  const SizedBox(height: 18),
-                  _buildWeeklyCard(report),
-                  const SizedBox(height: 18),
-                  _buildCategoryCard(report),
-                  const SizedBox(height: 18),
-                  _buildInsights(report),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Lưu ý: Chênh lệch thu − chi trong tháng không phải là số dư ví. '
-                    'Số dư ban đầu của ví không được tính vào tổng thu.',
-                    style: TextStyle(color: _muted, fontSize: 12, height: 1.5),
+                  _panel(
+                    child: CashFlowCard(
+                      key: ValueKey((start, chosenWalletId)),
+                      items: items,
+                      month: _selectedMonth,
+                      walletNames: {
+                        for (final doc in wallets)
+                          doc.id: (doc.data()['name'] as String?) ?? 'Ví',
+                      },
+                    ),
                   ),
+                  const SizedBox(height: 18),
+                  _buildCategoryCard(report, items, {
+                    for (final doc in wallets)
+                      doc.id: (doc.data()['name'] as String?) ?? 'Ví',
+                  }),
+                  const SizedBox(height: 18),
+                  _buildReviewCard(items, {
+                    for (final doc in wallets)
+                      doc.id: (doc.data()['name'] as String?) ?? 'Ví',
+                  }),
+                  const SizedBox(height: 8),
                 ],
               );
             },
@@ -159,46 +201,635 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     );
   }
 
+  Widget _buildReviewCard(
+    List<MoneyTransaction> items,
+    Map<String, String> walletNames,
+  ) {
+    final review = SpendingReview.fromTransactions(items, _selectedMonth);
+    return _panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _sectionHeading(
+                  'Điểm đáng chú ý',
+                  Icons.insights_outlined,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Giải thích chỉ số',
+                onPressed: () => _info(
+                  'Điểm đáng chú ý',
+                  'Ngày chi nhiều nhất là ngày có tổng chi cao nhất. Bình quân ngày có chi = tổng chi / số ngày phát sinh khoản chi, không phải hạn mức.',
+                ),
+                icon: const Icon(Icons.info_outline, size: 20),
+              ),
+            ],
+          ),
+          if (review.expenseCount == 0)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('Chưa có khoản chi trong kỳ.'),
+            )
+          else ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: _reviewTile(
+                    Icons.event_outlined,
+                    'Ngày chi nhiều nhất',
+                    _money(review.peakAmount),
+                    '${review.peakDay!.day}/${review.peakDay!.month} · Xem',
+                    AppColors.expense,
+                    onTap: () => _showReviewTransactions(
+                      'Chi tiêu ngày ${review.peakDay!.day}/${review.peakDay!.month}',
+                      review.expenses
+                          .where(
+                            (t) =>
+                                t.createdAt!.toLocal().day ==
+                                review.peakDay!.day,
+                          )
+                          .toList(),
+                      walletNames,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _reviewTile(
+                    Icons.calculate_outlined,
+                    'Chi TB/ngày có chi',
+                    _money(review.averageOnSpendingDays),
+                    '${review.activeDays} ngày có chi',
+                    _blue,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => _showReviewTransactions(
+                'Các khoản chi lớn nhất',
+                review.expenses.take(3).toList(),
+                walletNames,
+              ),
+              icon: const Icon(Icons.sort_rounded),
+              label: Text(
+                'Xem ${math.min(3, review.expenseCount)} khoản chi lớn nhất',
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _info(String title, String content) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        scrollable: true,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _reviewTile(
+    IconData icon,
+    String label,
+    String value,
+    String detail,
+    Color tone, {
+    VoidCallback? onTap,
+  }) {
+    return Material(
+      color: AppColors.background,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, color: tone, size: 21),
+              const SizedBox(height: 8),
+              Text(label, style: const TextStyle(color: _muted, fontSize: 12)),
+              const SizedBox(height: 5),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  value,
+                  style: TextStyle(
+                    color: tone,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 19,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(detail, style: const TextStyle(color: _muted, fontSize: 12)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildComparisonAction(
+    DocumentReference<Map<String, dynamic>> userRef,
+    String? walletId,
+    Map<String, String> walletNames,
+  ) {
+    final window = MonthComparisonWindow.forMonth(
+      _selectedMonth,
+      DateTime.now(),
+    );
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        leading: const CircleAvatar(
+          backgroundColor: AppColors.primarySoft,
+          foregroundColor: _blue,
+          child: Icon(Icons.compare_arrows_rounded),
+        ),
+        title: const Text(
+          'So sánh với tháng trước',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(
+          window == null ? 'Chưa có ngày hoàn tất' : 'So sánh cùng kỳ',
+          style: const TextStyle(fontSize: 12),
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        enabled: window != null,
+        onTap: window == null
+            ? null
+            : () => _showComparison(
+                userRef,
+                walletId,
+                walletId == null
+                    ? 'Tất cả ví'
+                    : (walletNames[walletId] ?? 'Ví'),
+                window,
+              ),
+      ),
+    );
+  }
+
+  void _showReviewTransactions(
+    String title,
+    List<MoneyTransaction> items,
+    Map<String, String> walletNames,
+  ) {
+    _showTransactionSheet(
+      context,
+      title,
+      '${items.length} khoản chi',
+      items,
+      walletNames,
+    );
+  }
+
+  Future<_MonthlyReport> _readComparisonPeriod(
+    DocumentReference<Map<String, dynamic>> userRef,
+    String? walletId,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final snapshot = await userRef
+        .collection('transactions')
+        .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+        .where('createdAt', isLessThan: Timestamp.fromDate(end))
+        .get(const GetOptions(source: Source.server));
+    if (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites) {
+      throw StateError('Dữ liệu chưa đồng bộ');
+    }
+    final items = <MoneyTransaction>[];
+    for (final doc in snapshot.docs) {
+      try {
+        final item = MoneyTransaction.fromDocument(doc);
+        final date = item.createdAt?.toLocal();
+        if ((walletId == null || item.walletId == walletId) &&
+            date != null &&
+            !date.isBefore(start) &&
+            date.isBefore(end)) {
+          items.add(item);
+        }
+      } catch (_) {
+        // Cùng chính sách loại bản ghi sai cấu trúc như màn hình tổng quan.
+      }
+    }
+    return _MonthlyReport.fromTransactions(items);
+  }
+
+  void _showComparison(
+    DocumentReference<Map<String, dynamic>> userRef,
+    String? walletId,
+    String walletLabel,
+    MonthComparisonWindow window,
+  ) {
+    final request = Future.wait<_MonthlyReport>([
+      _readComparisonPeriod(
+        userRef,
+        walletId,
+        window.currentStart,
+        window.currentEnd,
+      ),
+      _readComparisonPeriod(
+        userRef,
+        walletId,
+        window.previousStart,
+        window.previousEnd,
+      ),
+    ]);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: Colors.white,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * .80,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Xu hướng chi tiêu',
+                  style: Theme.of(ctx).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '$walletLabel · 01–${window.days}/${window.currentStart.month}/${window.currentStart.year} so với 01–${window.days}/${window.previousStart.month}/${window.previousStart.year}',
+                  style: const TextStyle(color: _muted, fontSize: 12),
+                ),
+                const SizedBox(height: 16),
+                FutureBuilder<List<_MonthlyReport>>(
+                  future: request,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: CircularProgressIndicator()),
+                      );
+                    }
+                    if (snapshot.hasError || !snapshot.hasData) {
+                      return const Text(
+                        'Không tải được dữ liệu. Kiểm tra mạng và mở lại.',
+                        textAlign: TextAlign.center,
+                      );
+                    }
+                    final current = snapshot.data![0];
+                    final previous = snapshot.data![1];
+                    if (previous.count == 0 || current.count == 0) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Icon(
+                            Icons.bar_chart_rounded,
+                            color: _blue,
+                            size: 42,
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Chưa đủ dữ liệu để so sánh',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 18,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            previous.count == 0
+                                ? 'Chưa ghi nhận giao dịch cùng kỳ tháng trước.'
+                                : 'Chưa ghi nhận giao dịch trong kỳ đang chọn.',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: _muted),
+                          ),
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Chi tiêu kỳ đang chọn',
+                                  style: TextStyle(color: _muted, fontSize: 12),
+                                ),
+                                Text(
+                                  _money(current.expense),
+                                  style: const TextStyle(
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.w800,
+                                    color: _ink,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            title: const Text('Xem số liệu hai kỳ'),
+                            children: [
+                              _comparisonMetric(
+                                'Thu nhập',
+                                current.income,
+                                previous.income,
+                                AppColors.income,
+                                showDelta: false,
+                              ),
+                              const SizedBox(height: 8),
+                              _comparisonMetric(
+                                'Chi tiêu',
+                                current.expense,
+                                previous.expense,
+                                AppColors.expense,
+                                showDelta: false,
+                              ),
+                              const SizedBox(height: 8),
+                              _comparisonMetric(
+                                'Thu trừ chi',
+                                current.income - current.expense,
+                                previous.income - previous.expense,
+                                _blue,
+                                percentage: false,
+                                showDelta: false,
+                              ),
+                              Text(
+                                'Số giao dịch: ${current.count} / ${previous.count}',
+                                style: const TextStyle(
+                                  color: _muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _comparisonMetric(
+                          'Chi tiêu',
+                          current.expense,
+                          previous.expense,
+                          AppColors.expense,
+                        ),
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          childrenPadding: const EdgeInsets.only(bottom: 8),
+                          title: const Text('Xem thêm thu nhập và chênh lệch'),
+                          children: [
+                            _comparisonMetric(
+                              'Thu nhập',
+                              current.income,
+                              previous.income,
+                              AppColors.income,
+                            ),
+                            const SizedBox(height: 8),
+                            _comparisonMetric(
+                              'Thu trừ chi',
+                              current.income - current.expense,
+                              previous.income - previous.expense,
+                              _blue,
+                              percentage: false,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Giao dịch: ${current.count} / ${previous.count}',
+                              style: const TextStyle(
+                                color: _muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Cách so sánh'),
+                  children: const [
+                    Padding(
+                      padding: EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        'Chỉ dùng các ngày đã kết thúc và cùng độ dài của hai tháng. Số liệu có thể khác tổng cả tháng. Giao dịch chưa ghi nhận không được tính.',
+                        style: TextStyle(color: _muted, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Đóng'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _comparisonMetric(
+    String label,
+    int current,
+    int previous,
+    Color tone, {
+    bool percentage = true,
+    bool showDelta = true,
+  }) {
+    final delta = current - previous;
+    final percent = percentage ? comparisonPercent(current, previous) : null;
+    final maxValue = math.max(1, math.max(current, previous));
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+          if (showDelta) ...[
+            const SizedBox(height: 5),
+            Text(
+              delta == 0
+                  ? 'Không thay đổi'
+                  : '${delta > 0 ? '↑' : '↓'} ${_money(delta.abs())}',
+              style: const TextStyle(
+                color: _ink,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            if (percentage && percent != null)
+              Text(
+                '${percent.abs().toStringAsFixed(1).replaceAll('.', ',')}% ${delta > 0
+                    ? 'cao hơn'
+                    : delta < 0
+                    ? 'thấp hơn'
+                    : ''} cùng kỳ',
+                style: const TextStyle(color: _muted, fontSize: 12),
+              ),
+            if (percentage && percent == null)
+              const Text(
+                'Kỳ trước bằng 0, không tính tỷ lệ %.',
+                style: TextStyle(color: _muted, fontSize: 12),
+              ),
+          ],
+          const SizedBox(height: 12),
+          _comparisonLine(
+            'Kỳ đang chọn',
+            current,
+            tone,
+            percentage ? current / maxValue : null,
+          ),
+          const SizedBox(height: 10),
+          _comparisonLine(
+            'Tháng trước',
+            previous,
+            _muted,
+            percentage ? previous / maxValue : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _comparisonLine(String label, int amount, Color tone, double? ratio) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(fontSize: 12, color: _muted),
+                ),
+              ),
+              Flexible(
+                child: Text(
+                  _money(amount),
+                  textAlign: TextAlign.end,
+                  style: TextStyle(fontWeight: FontWeight.w700, color: tone),
+                ),
+              ),
+            ],
+          ),
+          if (ratio != null) ...[
+            const SizedBox(height: 5),
+            LinearProgressIndicator(
+              value: ratio,
+              color: tone,
+              backgroundColor: AppColors.primarySoft,
+              minHeight: 8,
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ],
+        ],
+      );
+
   Widget _buildExportButtons({
     required List<QueryDocumentSnapshot<Map<String, dynamic>>> wallets,
     required String? chosenWalletId,
     required QuerySnapshot<Map<String, dynamic>> transactions,
   }) {
-    final synced = !transactions.metadata.isFromCache &&
+    final synced =
+        !transactions.metadata.isFromCache &&
         !transactions.metadata.hasPendingWrites;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.table_view_outlined, size: 18),
-                label: const Text('Xuất Excel'),
-                onPressed: (_isExporting || !synced)
-                    ? null
-                    : () => _exportReport(false, chosenWalletId, wallets, transactions),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton.icon(
-                icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                label: const Text('Xuất PDF'),
-                onPressed: (_isExporting || !synced)
-                    ? null
-                    : () => _exportReport(true, chosenWalletId, wallets, transactions),
-              ),
-            ),
-          ],
+        OutlinedButton.icon(
+          icon: const Icon(Icons.file_download_outlined),
+          label: const Text('Xuất báo cáo'),
+          onPressed: (_isExporting || !synced)
+              ? null
+              : () async {
+                  final asPdf = await showModalBottomSheet<bool>(
+                    context: context,
+                    showDragHandle: true,
+                    backgroundColor: Colors.white,
+                    builder: (ctx) => SafeArea(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const ListTile(
+                            title: Text(
+                              'Chọn định dạng báo cáo',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          ListTile(
+                            leading: const Icon(
+                              Icons.table_view_outlined,
+                              color: AppColors.income,
+                            ),
+                            title: const Text('Excel (.xlsx)'),
+                            subtitle: const Text('Xem và xử lý bảng dữ liệu'),
+                            onTap: () => Navigator.pop(ctx, false),
+                          ),
+                          ListTile(
+                            leading: const Icon(
+                              Icons.picture_as_pdf_outlined,
+                              color: AppColors.expense,
+                            ),
+                            title: const Text('PDF (.pdf)'),
+                            subtitle: const Text('Đọc, in hoặc chia sẻ'),
+                            onTap: () => Navigator.pop(ctx, true),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                  if (!mounted || asPdf == null) {
+                    return;
+                  }
+                  await _exportReport(
+                    asPdf,
+                    chosenWalletId,
+                    wallets,
+                    transactions,
+                  );
+                },
         ),
         if (_isExporting) const LinearProgressIndicator(),
         if (!synced)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text(
-              'Dữ liệu chưa đồng bộ với máy chủ. Hãy kiểm tra mạng trước khi xuất.',
-              style: TextStyle(fontSize: 12, color: Colors.deepOrange),
-            ),
+          const Text(
+            'Chờ đồng bộ để xuất báo cáo.',
+            style: TextStyle(fontSize: 12, color: AppColors.warning),
           ),
       ],
     );
@@ -247,77 +878,88 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     List<QueryDocumentSnapshot<Map<String, dynamic>>> wallets,
     String? chosenWalletId,
   ) {
+    final now = DateTime.now();
+    final isCurrent =
+        now.year == _selectedMonth.year && now.month == _selectedMonth.month;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('TỔNG QUAN', style: TextStyle(
-          color: _muted, fontWeight: FontWeight.w700, letterSpacing: 1.2, fontSize: 12,
-        )),
-        const SizedBox(height: 10),
         Row(
           children: [
+            IconButton(
+              tooltip: 'Tháng trước',
+              onPressed: () => _changeMonth(-1),
+              icon: const Icon(Icons.chevron_left),
+            ),
             Expanded(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: 'Tháng trước',
-                      onPressed: () => _changeMonth(-1),
-                      icon: const Icon(Icons.chevron_left),
-                    ),
-                    Expanded(
-                      child: Text(
-                        'Tháng ${_selectedMonth.month}/${_selectedMonth.year}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Tháng sau',
-                      onPressed: () => _changeMonth(1),
-                      icon: const Icon(Icons.chevron_right),
-                    ),
-                  ],
+              child: Text(
+                'Tháng ${_selectedMonth.month.toString().padLeft(2, '0')}/${_selectedMonth.year}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 16,
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Container(
-                height: 48,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(15),
-                ),
+            IconButton(
+              tooltip: 'Tháng sau',
+              onPressed: () => _changeMonth(1),
+              icon: const Icon(Icons.chevron_right),
+            ),
+            if (!isCurrent)
+              IconButton(
+                tooltip: 'Về tháng này',
+                onPressed: () => setState(() {
+                  _selectedMonth = DateTime(now.year, now.month);
+                  _selectedCategory = null;
+                }),
+                icon: const Icon(Icons.today_outlined, color: _blue),
+              ),
+          ],
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.account_balance_wallet_outlined,
+                color: _blue,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
                     isExpanded: true,
                     value: chosenWalletId ?? 'all',
-                    style: const TextStyle(color: _ink, fontSize: 13, fontWeight: FontWeight.w600),
                     items: [
-                      const DropdownMenuItem(value: 'all', child: Text('Tất cả ví', overflow: TextOverflow.ellipsis)),
-                      ...wallets.map((doc) => DropdownMenuItem(
-                            value: doc.id,
-                            child: Text(
-                              doc.data()['name'] as String? ?? 'Ví',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          )),
+                      const DropdownMenuItem(
+                        value: 'all',
+                        child: Text('Tất cả ví'),
+                      ),
+                      for (final doc in wallets)
+                        DropdownMenuItem(
+                          value: doc.id,
+                          child: Text(
+                            doc.data()['name'] as String? ?? 'Ví',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                     ],
-                    onChanged: (value) {
-                      setState(() => _selectedWalletId = value == 'all' ? null : value);
-                    },
+                    onChanged: (value) => setState(() {
+                      _selectedWalletId = value == 'all' ? null : value;
+                      _selectedCategory = null;
+                    }),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     );
@@ -331,11 +973,15 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF1D3276), Color(0xFF4361EE)],
+          colors: [AppColors.deepBlue, AppColors.primary],
         ),
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
-          BoxShadow(color: _blue.withValues(alpha: 0.20), blurRadius: 16, offset: const Offset(0, 8)),
+          BoxShadow(
+            color: _blue.withValues(alpha: 0.20),
+            blurRadius: 16,
+            offset: const Offset(0, 8),
+          ),
         ],
       ),
       child: Column(
@@ -343,30 +989,114 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         children: [
           const Row(
             children: [
-              Icon(Icons.auto_graph_rounded, color: Color(0xFFB8C7FF), size: 18),
+              Icon(
+                Icons.auto_graph_rounded,
+                color: Color(0xFFB8C7FF),
+                size: 18,
+              ),
               SizedBox(width: 8),
-              Text('CHÊNH LỆCH THU − CHI', style: TextStyle(
-                color: Color(0xFFD7E0FF), fontSize: 12, letterSpacing: 0.8, fontWeight: FontWeight.w600,
-              )),
+              Text(
+                'CHÊNH LỆCH THU − CHI',
+                style: TextStyle(
+                  color: Color(0xFFD7E0FF),
+                  fontSize: 12,
+                  letterSpacing: 0.8,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 12),
-          Text(
-            '${difference > 0 ? '+' : ''}${_money(difference)}',
-            style: const TextStyle(color: Colors.white, fontSize: 31, fontWeight: FontWeight.w800),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              '${difference > 0 ? '+' : ''}${_money(difference)}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 31,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
           ),
           const SizedBox(height: 5),
-          const Text('Tổng thu trừ tổng chi trong kỳ',
-              style: TextStyle(color: Color(0xFFC9D6FF), fontSize: 12)),
+          Text(
+            report.count == 0
+                ? 'Chưa có giao dịch trong kỳ'
+                : difference > 0
+                ? 'Thu nhập lớn hơn chi tiêu'
+                : difference < 0
+                ? 'Chi tiêu lớn hơn thu nhập'
+                : 'Thu nhập bằng chi tiêu',
+            style: const TextStyle(color: Color(0xFFC9D6FF), fontSize: 13),
+          ),
           const SizedBox(height: 18),
           const Divider(color: Color(0x55FFFFFF), height: 1),
           const SizedBox(height: 16),
           Row(
             children: [
-              Expanded(child: _heroMetric('TỔNG THU', _money(report.income), Icons.south_west, const Color(0xFFA6F0CD))),
+              Expanded(
+                child: _heroMetric(
+                  'TỔNG THU',
+                  _money(report.income),
+                  Icons.south_west,
+                  const Color(0xFFA6F0CD),
+                ),
+              ),
               const SizedBox(width: 10),
-              Expanded(child: _heroMetric('TỔNG CHI', _money(report.expense), Icons.north_east, const Color(0xFFFFC1C9))),
+              Expanded(
+                child: _heroMetric(
+                  'TỔNG CHI',
+                  _money(report.expense),
+                  Icons.north_east,
+                  const Color(0xFFFFC1C9),
+                ),
+              ),
             ],
+          ),
+          const SizedBox(height: 14),
+          if (report.income > 0) ...[
+            LinearProgressIndicator(
+              value: (report.expense / report.income)
+                  .clamp(0.0, 1.0)
+                  .toDouble(),
+              color: const Color(0xFFFFC1C9),
+              backgroundColor: const Color(0x44FFFFFF),
+              minHeight: 7,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            const SizedBox(height: 6),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  report.income > 0
+                      ? 'Chi bằng ${(report.expense / report.income * 100).toStringAsFixed(1).replaceAll('.', ',')}% thu nhập'
+                      : 'Chưa có thu nhập ghi nhận',
+                  style: const TextStyle(
+                    color: Color(0xFFD7E0FF),
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Giải thích số liệu',
+                onPressed: () => _info(
+                  'Cách đọc tổng quan',
+                  'Tổng thu trừ tổng chi trong kỳ, không phải số dư ví. Không tính số dư ban đầu. Tỷ lệ chi/thu = tổng chi / tổng thu × 100%; không tính khi thu bằng 0.',
+                ),
+                icon: const Icon(
+                  Icons.info_outline,
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ),
+            ],
+          ),
+          Text(
+            '${report.count} giao dịch',
+            style: const TextStyle(color: Color(0xFFD7E0FF), fontSize: 12),
           ),
         ],
       ),
@@ -377,240 +1107,255 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(children: [
-          Icon(icon, color: accent, size: 16),
-          const SizedBox(width: 5),
-          Text(label, style: const TextStyle(color: Color(0xFFD7E0FF), fontSize: 11)),
-        ]),
+        Row(
+          children: [
+            Icon(icon, color: accent, size: 16),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: const TextStyle(color: Color(0xFFD7E0FF), fontSize: 11),
+            ),
+          ],
+        ),
         const SizedBox(height: 7),
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
-          child: Text(value, style: TextStyle(color: accent, fontSize: 20, fontWeight: FontWeight.w800)),
+          child: Text(
+            value,
+            style: TextStyle(
+              color: accent,
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildWeeklyCard(_MonthlyReport report) {
-    final maxValue = math.max(
-      1,
-      math.max(
-        report.weeklyIncome.reduce(math.max),
-        report.weeklyExpense.reduce(math.max),
-      ),
-    );
-    return _panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _sectionHeading('Dòng tiền theo tuần', Icons.bar_chart_rounded),
-          const SizedBox(height: 4),
-          const Text('So sánh thu và chi theo từng khoảng 7 ngày',
-              style: TextStyle(color: _muted, fontSize: 12)),
-          const SizedBox(height: 18),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: List.generate(5, (i) {
-              final inValue = report.weeklyIncome[i];
-              final outValue = report.weeklyExpense[i];
-              return Expanded(
-                child: Column(
-                  children: [
-                    SizedBox(
-                      height: 112,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          _bar(inValue, maxValue, _green),
-                          const SizedBox(width: 5),
-                          _bar(outValue, maxValue, _red),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text('Tuần ${i + 1}', style: const TextStyle(color: _muted, fontSize: 10)),
-                  ],
-                ),
-              );
-            }),
-          ),
-          const SizedBox(height: 15),
-          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            _legendDot(_green, 'Thu'),
-            const SizedBox(width: 20),
-            _legendDot(_red, 'Chi'),
-          ]),
-        ],
-      ),
-    );
-  }
-
-  Widget _bar(int value, int maxValue, Color color) {
-    final height = value == 0 ? 5.0 : math.max(8.0, 104 * value / maxValue);
-    return Tooltip(
-      message: _money(value),
-      child: Container(
-        width: 15,
-        height: height,
-        decoration: BoxDecoration(
-          color: value == 0 ? color.withValues(alpha: 0.16) : color,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
-        ),
-      ),
-    );
-  }
-
-  Widget _legendDot(Color color, String name) {
-    return Row(children: [
-      Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-      const SizedBox(width: 6),
-      Text(name, style: const TextStyle(color: _muted, fontSize: 12)),
-    ]);
-  }
-
-  Widget _buildCategoryCard(_MonthlyReport report) {
+  Widget _buildCategoryCard(
+    _MonthlyReport report,
+    List<MoneyTransaction> items,
+    Map<String, String> walletNames,
+  ) {
     final entries = report.categories.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-
+    final selectedIndex = entries.indexWhere(
+      (entry) => entry.key == _selectedCategory,
+    );
+    final selected = selectedIndex < 0 ? null : entries[selectedIndex];
+    final colors = List.generate(
+      entries.length,
+      (i) => _categoryColors[i % _categoryColors.length],
+    );
     return _panel(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _sectionHeading('Chi tiêu theo danh mục', Icons.donut_large_rounded),
-          const SizedBox(height: 4),
-          const Text('Danh mục chi nhiều nhất được xếp lên đầu',
-              style: TextStyle(color: _muted, fontSize: 12)),
-          if (entries.isEmpty) ...[
-            const SizedBox(height: 20),
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Text('Chưa có khoản chi trong kỳ này',
-                    style: TextStyle(color: _muted)),
+          Row(
+            children: [
+              Expanded(
+                child: _sectionHeading(
+                  'Cơ cấu chi tiêu',
+                  Icons.donut_large_rounded,
+                ),
               ),
-            ),
-          ] else ...[
-            const SizedBox(height: 18),
+              if (selected != null)
+                TextButton(
+                  onPressed: () => setState(() => _selectedCategory = null),
+                  child: const Text('Tổng chi'),
+                ),
+            ],
+          ),
+          if (entries.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Center(child: Text('Chưa có khoản chi trong kỳ.')),
+            )
+          else ...[
+            const SizedBox(height: 10),
             Center(
               child: SizedBox(
-                width: 168,
-                height: 168,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    CustomPaint(
-                      size: const Size(168, 168),
-                      painter: _DonutPainter(
-                        amounts: entries.map((e) => e.value).toList(),
-                        colors: List.generate(entries.length, (i) => _categoryColors[i % _categoryColors.length]),
-                      ),
-                    ),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('Tổng chi', style: TextStyle(color: _muted, fontSize: 11)),
-                        const SizedBox(height: 3),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(_money(report.expense),
-                              style: const TextStyle(color: _ink, fontSize: 15, fontWeight: FontWeight.w800)),
+                width: 160,
+                height: 160,
+                child: GestureDetector(
+                  onTapUp: (event) {
+                    final offset = event.localPosition - const Offset(80, 80);
+                    if (offset.distance < 54) {
+                      setState(() => _selectedCategory = null);
+                      return;
+                    }
+                    if (offset.distance > 80) {
+                      return;
+                    }
+                    final angle =
+                        (math.atan2(offset.dy, offset.dx) +
+                            math.pi / 2 +
+                            2 * math.pi) %
+                        (2 * math.pi);
+                    var end = 0.0;
+                    for (var i = 0; i < entries.length; i++) {
+                      end += 2 * math.pi * entries[i].value / report.expense;
+                      if (angle < end) {
+                        setState(() => _selectedCategory = entries[i].key);
+                        break;
+                      }
+                    }
+                  },
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CustomPaint(
+                        size: const Size(160, 160),
+                        painter: _DonutPainter(
+                          amounts: entries.map((e) => e.value).toList(),
+                          colors: colors,
+                          selectedIndex: selectedIndex,
                         ),
-                      ],
-                    ),
-                  ],
+                      ),
+                      SizedBox(
+                        width: 112,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 180),
+                          child: Column(
+                            key: ValueKey(selected?.key ?? 'total'),
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                selected?.key ?? 'Tổng chi',
+                                maxLines: 2,
+                                textAlign: TextAlign.center,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  _money(selected?.value ?? report.expense),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 17,
+                                  ),
+                                ),
+                              ),
+                              if (selected != null)
+                                Text(
+                                  '${(selected.value / report.expense * 100).toStringAsFixed(2).replaceAll('.', ',')}%',
+                                  style: TextStyle(
+                                    color: colors[selectedIndex],
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            const SizedBox(height: 18),
-            for (var i = 0; i < entries.length; i++) ...[
-              _categoryRow(
-                entries[i].key,
-                entries[i].value,
-                report.expense,
-                _categoryColors[i % _categoryColors.length],
+            const SizedBox(height: 8),
+            for (var i = 0; i < entries.length; i++)
+              Material(
+                color: i == selectedIndex
+                    ? AppColors.primarySoft
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  leading: CircleAvatar(
+                    radius: 19,
+                    backgroundColor: colors[i].withValues(alpha: .13),
+                    foregroundColor: colors[i],
+                    child: Icon(_categoryIcon(entries[i].key), size: 20),
+                  ),
+                  title: Text(
+                    entries[i].key,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: Text(_money(entries[i].value)),
+                  trailing: Text(
+                    '${(entries[i].value / report.expense * 100).toStringAsFixed(2).replaceAll('.', ',')}%',
+                  ),
+                  selected: i == selectedIndex,
+                  onTap: () => setState(
+                    () => _selectedCategory = i == selectedIndex
+                        ? null
+                        : entries[i].key,
+                  ),
+                ),
               ),
-              if (i != entries.length - 1) const SizedBox(height: 12),
-            ],
+            const SizedBox(height: 4),
+            OutlinedButton.icon(
+              onPressed: () {
+                final matches =
+                    items
+                        .where(
+                          (t) =>
+                              t.isExpense &&
+                              (selected == null ||
+                                  (t.category.trim().isEmpty
+                                          ? 'Khác'
+                                          : t.category) ==
+                                      selected.key),
+                        )
+                        .toList()
+                      ..sort((a, b) => b.createdAt!.compareTo(a.createdAt!));
+                _showTransactionSheet(
+                  context,
+                  selected?.key ?? 'Các khoản chi',
+                  '${matches.length} khoản chi · ${_money(selected?.value ?? report.expense)}',
+                  matches,
+                  walletNames,
+                );
+              },
+              icon: const Icon(Icons.receipt_long_outlined),
+              label: Text(
+                selected == null
+                    ? 'Xem các khoản chi'
+                    : 'Xem giao dịch danh mục',
+              ),
+            ),
           ],
         ],
       ),
     );
   }
 
-  Widget _categoryRow(String category, int value, int total, Color color) {
-    final ratio = total == 0 ? 0.0 : value / total;
-    return Column(
+  IconData _categoryIcon(String category) => switch (category) {
+    'Ăn uống' => Icons.restaurant_outlined,
+    'Mua sắm' => Icons.shopping_bag_outlined,
+    'Di chuyển' => Icons.directions_bus_outlined,
+    'Học tập' => Icons.school_outlined,
+    'Sức khỏe' => Icons.medical_services_outlined,
+    _ => Icons.category_outlined,
+  };
+
+  Widget _sectionHeading(String text, IconData icon) {
+    return Row(
       children: [
-        Row(children: [
-          Container(width: 10, height: 10, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3))),
-          const SizedBox(width: 8),
-          Expanded(child: Text(category, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
-          Text(_money(value), style: const TextStyle(color: _ink, fontSize: 12, fontWeight: FontWeight.w700)),
-          const SizedBox(width: 8),
-          Text('${(ratio * 100).round()}%', style: const TextStyle(color: _muted, fontSize: 11)),
-        ]),
-        const SizedBox(height: 6),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: LinearProgressIndicator(
-            value: ratio,
-            minHeight: 6,
-            backgroundColor: const Color(0xFFEDF1F7),
-            valueColor: AlwaysStoppedAnimation<Color>(color),
+        Icon(icon, size: 20, color: _blue),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(
+              color: _ink,
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+            ),
           ),
         ),
       ],
     );
-  }
-
-  Widget _buildInsights(_MonthlyReport report) {
-    String insight;
-    if (report.count == 0) {
-      insight = 'Chưa có giao dịch trong tháng này. Hãy thêm một khoản thu hoặc chi để xem phân tích.';
-    } else if (report.income == 0 && report.expense > 0) {
-      insight = 'Bạn đã ghi nhận ${_money(report.expense)} tiền chi, nhưng chưa có khoản thu nào trong kỳ.';
-    } else if (report.expense == 0) {
-      insight = 'Tháng này có ${_money(report.income)} tiền thu và chưa ghi nhận khoản chi nào.';
-    } else {
-      final ratio = (report.expense / report.income * 100).round();
-      final biggest = report.categories.entries.reduce((a, b) => a.value >= b.value ? a : b);
-      insight = 'Chi tiêu bằng $ratio% khoản thu đã ghi nhận. Danh mục chi nhiều nhất là ${biggest.key} (${_money(biggest.value)}).';
-    }
-    return _panel(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(color: const Color(0xFFFFF2D9), borderRadius: BorderRadius.circular(12)),
-            child: const Icon(Icons.lightbulb_outline_rounded, color: Color(0xFFBF7D10)),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Góc nhìn nhanh',
-                    style: TextStyle(color: _ink, fontSize: 15, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 5),
-                Text(insight, style: const TextStyle(color: _muted, height: 1.5, fontSize: 13)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _sectionHeading(String text, IconData icon) {
-    return Row(children: [
-      Icon(icon, size: 20, color: _blue),
-      const SizedBox(width: 9),
-      Expanded(child: Text(text,
-          style: const TextStyle(color: _ink, fontSize: 16, fontWeight: FontWeight.w800))),
-    ]);
   }
 
   Widget _panel({required Widget child}) {
@@ -619,11 +1364,112 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(22),
-        boxShadow: const [BoxShadow(
-          color: Color(0x0B213A72), blurRadius: 16, offset: Offset(0, 5),
-        )],
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0B213A72),
+            blurRadius: 16,
+            offset: Offset(0, 5),
+          ),
+        ],
       ),
       child: child,
+    );
+  }
+}
+
+/// Cùng số ngày đã hoàn tất từ đầu hai tháng; không so sánh ngày đang diễn ra.
+class MonthComparisonWindow {
+  const MonthComparisonWindow._(
+    this.currentStart,
+    this.previousStart,
+    this.days,
+  );
+  final DateTime currentStart;
+  final DateTime previousStart;
+  final int days;
+  DateTime get currentEnd =>
+      DateTime(currentStart.year, currentStart.month, days + 1);
+  DateTime get previousEnd =>
+      DateTime(previousStart.year, previousStart.month, days + 1);
+
+  static MonthComparisonWindow? forMonth(DateTime month, DateTime now) {
+    final start = DateTime(month.year, month.month);
+    final thisMonth = DateTime(now.year, now.month);
+    if (start.isAfter(thisMonth)) {
+      return null;
+    }
+    final previous = DateTime(start.year, start.month - 1);
+    final currentDays = DateTime(start.year, start.month + 1, 0).day;
+    final previousDays = DateTime(start.year, start.month, 0).day;
+    final completed = start == thisMonth ? now.day - 1 : currentDays;
+    final days = math.min(completed, previousDays);
+    if (days <= 0) {
+      return null;
+    }
+    return MonthComparisonWindow._(start, previous, days);
+  }
+}
+
+/// Tránh chia cho 0; không gán 100% tùy ý khi kỳ trước chưa có giá trị.
+double? comparisonPercent(int current, int previous) =>
+    previous <= 0 ? null : (current - previous) / previous * 100;
+
+/// Tổng hợp thuần Dart, không truy vấn hay ghi dữ liệu.
+class SpendingReview {
+  const SpendingReview._(
+    this.expenses,
+    this.activeDays,
+    this.peakDay,
+    this.peakAmount,
+    this.averageOnSpendingDays,
+  );
+  final List<MoneyTransaction> expenses;
+  final int activeDays;
+  final DateTime? peakDay;
+  final int peakAmount;
+  final int averageOnSpendingDays;
+  int get expenseCount => expenses.length;
+
+  factory SpendingReview.fromTransactions(
+    List<MoneyTransaction> items,
+    DateTime month,
+  ) {
+    final expenses =
+        items.where((t) {
+          final date = t.createdAt?.toLocal();
+          return t.isExpense &&
+              t.amount > 0 &&
+              date != null &&
+              date.year == month.year &&
+              date.month == month.month;
+        }).toList()..sort((a, b) {
+          final amountOrder = b.amount.compareTo(a.amount);
+          return amountOrder != 0
+              ? amountOrder
+              : b.createdAt!.compareTo(a.createdAt!);
+        });
+    final perDay = <int, int>{};
+    var total = 0;
+    for (final t in expenses) {
+      final day = t.createdAt!.toLocal().day;
+      perDay[day] = (perDay[day] ?? 0) + t.amount;
+      total += t.amount;
+    }
+    int? peak;
+    var peakAmount = 0;
+    for (final entry in perDay.entries) {
+      if (entry.value > peakAmount ||
+          (entry.value == peakAmount && (peak == null || entry.key < peak))) {
+        peak = entry.key;
+        peakAmount = entry.value;
+      }
+    }
+    return SpendingReview._(
+      List<MoneyTransaction>.unmodifiable(expenses),
+      perDay.length,
+      peak == null ? null : DateTime(month.year, month.month, peak),
+      peakAmount,
+      perDay.isEmpty ? 0 : (total / perDay.length).round(),
     );
   }
 }
@@ -634,33 +1480,27 @@ class _MonthlyReport {
     required this.expense,
     required this.count,
     required this.categories,
-    required this.weeklyIncome,
-    required this.weeklyExpense,
   });
 
   final int income;
   final int expense;
   final int count;
   final Map<String, int> categories;
-  final List<int> weeklyIncome;
-  final List<int> weeklyExpense;
 
   factory _MonthlyReport.fromTransactions(List<MoneyTransaction> items) {
     var income = 0;
     var expense = 0;
+    var count = 0;
     final categories = <String, int>{};
-    final weeklyIncome = List<int>.filled(5, 0);
-    final weeklyExpense = List<int>.filled(5, 0);
 
     for (final item in items) {
       if (item.amount <= 0) continue;
-      final week = math.min(4, ((item.createdAt?.toLocal().day ?? 1) - 1) ~/ 7);
       if (item.isIncome) {
+        count++;
         income += item.amount;
-        weeklyIncome[week] += item.amount;
       } else if (item.isExpense) {
+        count++;
         expense += item.amount;
-        weeklyExpense[week] += item.amount;
         final category = item.category.trim().isEmpty ? 'Khác' : item.category;
         categories[category] = (categories[category] ?? 0) + item.amount;
       }
@@ -669,16 +1509,19 @@ class _MonthlyReport {
     return _MonthlyReport(
       income: income,
       expense: expense,
-      count: items.length,
+      count: count,
       categories: categories,
-      weeklyIncome: weeklyIncome,
-      weeklyExpense: weeklyExpense,
     );
   }
 }
 
 class _DonutPainter extends CustomPainter {
-  const _DonutPainter({required this.amounts, required this.colors});
+  const _DonutPainter({
+    required this.amounts,
+    required this.colors,
+    this.selectedIndex = -1,
+  });
+  final int selectedIndex;
 
   final List<int> amounts;
   final List<Color> colors;
@@ -688,22 +1531,26 @@ class _DonutPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final rect = Rect.fromCircle(center: center, radius: size.width / 2 - 12);
     final total = amounts.fold<int>(
-  0,
-  (currentTotal, value) => currentTotal + value,
-);
+      0,
+      (currentTotal, value) => currentTotal + value,
+    );
     final basePaint = Paint()
       ..color = const Color(0xFFECF0F8)
       ..strokeWidth = 17
       ..style = PaintingStyle.stroke;
     canvas.drawArc(rect, 0, 2 * math.pi, false, basePaint);
-    if (total == 0) return;
+    if (total == 0) {
+      return;
+    }
 
     var start = -math.pi / 2;
     for (var i = 0; i < amounts.length; i++) {
       final sweep = 2 * math.pi * amounts[i] / total;
       final paint = Paint()
-        ..color = colors[i]
-        ..strokeWidth = 17
+        ..color = selectedIndex < 0 || selectedIndex == i
+            ? colors[i]
+            : colors[i].withValues(alpha: .25)
+        ..strokeWidth = selectedIndex == i ? 22 : 17
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.butt;
       canvas.drawArc(rect, start, sweep, false, paint);
@@ -713,4 +1560,833 @@ class _DonutPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DonutPainter oldDelegate) => true;
+}
+
+/// Nhóm dữ liệu của tháng đang chọn, không thay đổi kỳ báo cáo.
+enum CashFlowPeriod { day, week, month }
+
+class CashFlowBucket {
+  const CashFlowBucket({
+    required this.start,
+    required this.end,
+    required this.income,
+    required this.expense,
+  });
+
+  final DateTime start;
+  final DateTime end; // Ngày cuối, tính cả ngày này.
+  final int income;
+  final int expense;
+  int get difference => income - expense;
+}
+
+List<CashFlowBucket> buildCashFlowBuckets(
+  List<MoneyTransaction> items,
+  DateTime month,
+  CashFlowPeriod period,
+) {
+  final lastDay = DateTime(month.year, month.month + 1, 0).day;
+  final groupSize = switch (period) {
+    CashFlowPeriod.day => 1,
+    CashFlowPeriod.week => 7,
+    CashFlowPeriod.month => lastDay,
+  };
+  final count = (lastDay + groupSize - 1) ~/ groupSize;
+  final incomes = List<int>.filled(count, 0);
+  final expenses = List<int>.filled(count, 0);
+  for (final item in items) {
+    final date = item.createdAt?.toLocal();
+    if (date == null ||
+        date.year != month.year ||
+        date.month != month.month ||
+        item.amount <= 0) {
+      continue;
+    }
+    final index = (date.day - 1) ~/ groupSize;
+    if (item.isIncome) {
+      incomes[index] += item.amount;
+    } else if (item.isExpense) {
+      expenses[index] += item.amount;
+    }
+  }
+  return List.generate(
+    count,
+    (i) => CashFlowBucket(
+      start: DateTime(month.year, month.month, i * groupSize + 1),
+      end: DateTime(
+        month.year,
+        month.month,
+        math.min((i + 1) * groupSize, lastDay),
+      ),
+      income: incomes[i],
+      expense: expenses[i],
+    ),
+    growable: false,
+  );
+}
+
+/// Giao dịch hợp lệ theo khoảng ngày địa phương (bao gồm ngày cuối).
+List<MoneyTransaction> transactionsForBucket(
+  List<MoneyTransaction> items,
+  CashFlowBucket bucket,
+) {
+  final endExclusive = DateTime(
+    bucket.end.year,
+    bucket.end.month,
+    bucket.end.day + 1,
+  );
+  return items.where((t) {
+    final date = t.createdAt?.toLocal();
+    return date != null &&
+        !date.isBefore(bucket.start) &&
+        date.isBefore(endExclusive) &&
+        t.amount > 0 &&
+        (t.isIncome || t.isExpense);
+  }).toList()..sort((a, b) => b.createdAt!.compareTo(a.createdAt!));
+}
+
+Widget _transactionDetail(MoneyTransaction t, Map<String, String> walletNames) {
+  final date = t.createdAt?.toLocal();
+  final dateText = date == null
+      ? 'Chưa có ngày'
+      : '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+  final digits = t.amount.toString().replaceAllMapped(
+    RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
+    (m) => '${m[1]}.',
+  );
+  final tone = t.isIncome ? AppColors.income : AppColors.expense;
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          t.isIncome ? Icons.south_west : Icons.north_east,
+          color: tone,
+          size: 20,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                t.category.trim().isEmpty ? 'Khác' : t.category,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              Text(
+                '${t.isIncome ? '+' : '−'}$digits ₫',
+                style: TextStyle(color: tone, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                '$dateText · ${walletNames[t.walletId] ?? 'Ví'}',
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+              if (t.note.isNotEmpty)
+                Text(t.note, style: const TextStyle(fontSize: 12)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+void _showTransactionSheet(
+  BuildContext context,
+  String title,
+  String subtitle,
+  List<MoneyTransaction> items,
+  Map<String, String> walletNames,
+) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    backgroundColor: Colors.white,
+    builder: (ctx) => SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * .76,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: Theme.of(ctx).textTheme.titleLarge),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const Divider(),
+                itemBuilder: (_, i) =>
+                    _transactionDetail(items[i], walletNames),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+              child: FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Đóng'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+enum _FlowSeries { both, income, expense }
+
+/// Trục số tiền với các bước 1, 2, 5 nhân lũy thừa của 10.
+class CashFlowScale {
+  const CashFlowScale({required this.step, required this.intervals});
+  final int step;
+  final int intervals;
+  int get top => step * intervals;
+
+  factory CashFlowScale.forPeak(int peak) {
+    if (peak <= 0) {
+      return const CashFlowScale(step: 1000, intervals: 5);
+    }
+    final target = (peak + 4) ~/ 5;
+    var base = 1;
+    while (base * 10 < target) {
+      base *= 10;
+    }
+    final step = [
+      base,
+      base * 2,
+      base * 5,
+      base * 10,
+    ].firstWhere((value) => value >= target);
+    return CashFlowScale(step: step, intervals: (peak + step - 1) ~/ step);
+  }
+}
+
+class CashFlowCard extends StatefulWidget {
+  const CashFlowCard({
+    super.key,
+    required this.items,
+    required this.month,
+    this.walletNames = const {},
+  });
+  final List<MoneyTransaction> items;
+  final DateTime month;
+  final Map<String, String> walletNames;
+
+  @override
+  State<CashFlowCard> createState() => _CashFlowCardState();
+}
+
+class _CashFlowCardState extends State<CashFlowCard> {
+  CashFlowPeriod _period = CashFlowPeriod.week;
+  bool _showTable = false;
+  _FlowSeries _series = _FlowSeries.both;
+  DateTime? _highlighted;
+  bool get _showIncome => _series != _FlowSeries.expense;
+  bool get _showExpense => _series != _FlowSeries.income;
+  final _scroll = ScrollController();
+  static const _plotHeight = 180.0;
+  static const _topPad = 10.0;
+  static const _labelHeight = 38.0;
+  static const _axisWidth = 54.0;
+  static const _green = AppColors.income;
+  static const _red = AppColors.expense;
+  static const _muted = AppColors.muted;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  String _money(int value) {
+    final grouped = value.abs().toString().replaceAllMapped(
+      RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
+      (m) => '${m[1]}.',
+    );
+    return '${value < 0 ? '−' : ''}$grouped ₫';
+  }
+
+  String _two(int value) => value.toString().padLeft(2, '0');
+  String _date(DateTime date) => '${_two(date.day)}/${_two(date.month)}';
+  String _range(CashFlowBucket bucket) => bucket.start == bucket.end
+      ? _date(bucket.start)
+      : '${_date(bucket.start)} – ${_date(bucket.end)}';
+
+  String _axisLabel(int value) {
+    if (value == 0) {
+      return '0';
+    }
+    final divisor = value >= 1000000000
+        ? 1000000000
+        : value >= 1000000
+        ? 1000000
+        : value >= 1000
+        ? 1000
+        : 1;
+    final suffix = switch (divisor) {
+      1000000000 => ' tỷ',
+      1000000 => ' tr',
+      1000 => 'k',
+      _ => '',
+    };
+    final scaled = value / divisor;
+    final text = scaled.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+    return '${text.replaceAll('.', ',')}$suffix';
+  }
+
+  String _shortLabel(CashFlowBucket bucket, int index) => switch (_period) {
+    CashFlowPeriod.day => _two(bucket.start.day),
+    CashFlowPeriod.week =>
+      'T${index + 1}\n${_two(bucket.start.day)}–${_two(bucket.end.day)}',
+    CashFlowPeriod.month => '${_two(bucket.start.month)}/${bucket.start.year}',
+  };
+
+  void _scrollToLatestDay() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || _period != CashFlowPeriod.day) {
+        return;
+      }
+      final days = buildCashFlowBuckets(widget.items, widget.month, _period);
+      final index = days.lastIndexWhere(
+        (b) => (_showIncome && b.income > 0) || (_showExpense && b.expense > 0),
+      );
+      if (index < 0) {
+        return;
+      }
+      final position = _scroll.position;
+      if (!position.hasContentDimensions) {
+        return;
+      }
+      final width =
+          (position.maxScrollExtent + position.viewportDimension) / days.length;
+      _scroll.jumpTo(
+        (index * width - position.viewportDimension / 2 + width / 2)
+            .clamp(0.0, position.maxScrollExtent)
+            .toDouble(),
+      );
+    });
+  }
+
+  void _selectPeriod(Set<CashFlowPeriod> selected) {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      _period = selected.first;
+      _highlighted = null;
+      _showTable = false;
+    });
+    if (_period == CashFlowPeriod.day) _scrollToLatestDay();
+  }
+
+  void _showDetails(CashFlowBucket bucket) {
+    setState(() => _highlighted = bucket.start);
+    final matches = transactionsForBucket(widget.items, bucket);
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Chi tiết dòng tiền'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '${_range(bucket)}/${bucket.start.year}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 16),
+            _detailLine('Tổng thu', bucket.income, _green),
+            const SizedBox(height: 8),
+            _detailLine('Tổng chi', bucket.expense, _red),
+            const Divider(height: 24),
+            _detailLine(
+              'Thu trừ chi',
+              bucket.difference,
+              bucket.difference < 0 ? _red : AppColors.ink,
+            ),
+            if (matches.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.pop(dialogContext);
+                  _showBucketTransactions(bucket, matches);
+                },
+                icon: const Icon(Icons.receipt_long_outlined),
+                label: Text('Xem ${matches.length} giao dịch'),
+              ),
+            ],
+            if (bucket.income == 0 && bucket.expense == 0) ...[
+              const SizedBox(height: 12),
+              const Text('Không có thu chi được ghi nhận trong khoảng này.'),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showBucketTransactions(
+    CashFlowBucket bucket,
+    List<MoneyTransaction> matches,
+  ) {
+    _showTransactionSheet(
+      context,
+      'Giao dịch ${_range(bucket)}/${bucket.start.year}',
+      '${matches.length} giao dịch',
+      matches,
+      widget.walletNames,
+    );
+  }
+
+  Widget _detailLine(String title, int amount, Color color) => Row(
+    children: [
+      Expanded(child: Text(title)),
+      Flexible(
+        child: Text(
+          _money(amount),
+          textAlign: TextAlign.end,
+          style: TextStyle(color: color, fontWeight: FontWeight.w700),
+        ),
+      ),
+    ],
+  );
+
+  // At least one series stays visible; legend doubles as a filter.
+  void _toggleSeries(bool income) {
+    final next = income
+        ? (_series == _FlowSeries.both ? _FlowSeries.expense : _FlowSeries.both)
+        : (_series == _FlowSeries.both ? _FlowSeries.income : _FlowSeries.both);
+    if ((income && !_showExpense) || (!income && !_showIncome)) {
+      return;
+    }
+    setState(() {
+      _series = next;
+      _highlighted = null;
+    });
+    if (_period == CashFlowPeriod.day) {
+      _scrollToLatestDay();
+    }
+  }
+
+  Widget _seriesChip(bool income) {
+    final visible = income ? _showIncome : _showExpense;
+    final color = income ? _green : _red;
+    return FilterChip(
+      key: ValueKey(
+        income ? 'cash-flow-toggle-income' : 'cash-flow-toggle-expense',
+      ),
+      avatar: Icon(
+        visible ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+        size: 18,
+        color: visible ? color : _muted,
+      ),
+      label: Text(
+        income ? 'Thu nhập' : 'Chi tiêu',
+        style: TextStyle(color: visible ? AppColors.ink : _muted),
+      ),
+      selected: visible,
+      showCheckmark: false,
+      selectedColor: color.withValues(alpha: .10),
+      shape: const StadiumBorder(),
+      onSelected: (income ? _showExpense : _showIncome)
+          ? (_) => _toggleSeries(income)
+          : null,
+    );
+  }
+
+  Widget _bar(int amount, int top, Color color, double width, Key key) =>
+      SizedBox(
+        key: key,
+        width: width,
+        height: _plotHeight * amount / top,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [color.withValues(alpha: .74), color],
+            ),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(5)),
+          ),
+        ),
+      );
+
+  Widget _chart(List<CashFlowBucket> buckets, CashFlowScale scale) {
+    const height = _topPad + _plotHeight + _labelHeight;
+    final daily = _period == CashFlowPeriod.day;
+    return SizedBox(
+      height: height,
+      child: Row(
+        children: [
+          SizedBox(
+            width: _axisWidth,
+            child: Stack(
+              children: [
+                for (var i = 0; i <= scale.intervals; i++)
+                  Positioned(
+                    top: _topPad + _plotHeight * i / scale.intervals - 8,
+                    right: 6,
+                    left: 0,
+                    height: 16,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        _axisLabel(scale.top - i * scale.step),
+                        style: const TextStyle(color: _muted, fontSize: 10),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final groupWidth = math.max(
+                  daily ? 44.0 : 48.0,
+                  constraints.maxWidth / buckets.length,
+                );
+                final contentWidth = groupWidth * buckets.length;
+                final barWidth = math.min(
+                  _series == _FlowSeries.both ? 22.0 : 36.0,
+                  (groupWidth - 10) / (_series == _FlowSeries.both ? 2 : 1),
+                );
+                return Scrollbar(
+                  controller: _scroll,
+                  thumbVisibility: daily,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    scrollDirection: Axis.horizontal,
+                    child: SizedBox(
+                      width: contentWidth,
+                      height: height,
+                      child: Stack(
+                        children: [
+                          for (var i = 0; i <= scale.intervals; i++)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              top: _topPad + _plotHeight * i / scale.intervals,
+                              child: Container(
+                                height: 1,
+                                color: const Color(0xFFE2E8F2),
+                              ),
+                            ),
+                          Positioned.fill(
+                            child: Row(
+                              children: [
+                                for (var i = 0; i < buckets.length; i++)
+                                  SizedBox(
+                                    width: groupWidth,
+                                    child: Semantics(
+                                      button: true,
+                                      label:
+                                          '${_range(buckets[i])}: Thu ${_money(buckets[i].income)}, Chi ${_money(buckets[i].expense)}',
+                                      child: Material(
+                                        color: _highlighted == buckets[i].start
+                                            ? AppColors.primarySoft
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: InkWell(
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                          onTap: () => _showDetails(buckets[i]),
+                                          child: Column(
+                                            children: [
+                                              const SizedBox(height: _topPad),
+                                              SizedBox(
+                                                height: _plotHeight,
+                                                child: Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.end,
+                                                  children: [
+                                                    if (_showIncome)
+                                                      _bar(
+                                                        buckets[i].income,
+                                                        scale.top,
+                                                        _green,
+                                                        barWidth,
+                                                        ValueKey(
+                                                          'cash-flow-income-$i',
+                                                        ),
+                                                      ),
+                                                    if (_showIncome &&
+                                                        _showExpense)
+                                                      const SizedBox(width: 4),
+                                                    if (_showExpense)
+                                                      _bar(
+                                                        buckets[i].expense,
+                                                        scale.top,
+                                                        _red,
+                                                        barWidth,
+                                                        ValueKey(
+                                                          'cash-flow-expense-$i',
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
+                                              ),
+                                              const SizedBox(height: 4),
+                                              SizedBox(
+                                                height: 25,
+                                                width: groupWidth - 4,
+                                                child: FittedBox(
+                                                  fit: BoxFit.scaleDown,
+                                                  child: Text(
+                                                    _shortLabel(buckets[i], i),
+                                                    textAlign: TextAlign.center,
+                                                    style: const TextStyle(
+                                                      color: _muted,
+                                                      fontSize: 10,
+                                                      height: 1.2,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final buckets = buildCashFlowBuckets(widget.items, widget.month, _period);
+    final peak = buckets.fold<int>(
+      0,
+      (runningTotal, bucket) => math.max(
+        runningTotal,
+        math.max(
+          _showIncome ? bucket.income : 0,
+          _showExpense ? bucket.expense : 0,
+        ),
+      ),
+    );
+    final scale = CashFlowScale.forPeak(peak);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(
+              Icons.bar_chart_rounded,
+              color: AppColors.primary,
+              size: 20,
+            ),
+            const SizedBox(width: 9),
+            const Expanded(
+              child: Text(
+                'Dòng tiền',
+                style: TextStyle(
+                  color: AppColors.ink,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Cách đọc biểu đồ',
+              icon: const Icon(Icons.info_outline, size: 20),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Dòng tiền'),
+                  content: const Text(
+                    'Ngày, tuần và tháng là cách nhóm giao dịch trong tháng đang chọn. Tuần gồm 7 ngày từ đầu tháng. Bộ lọc chỉ thay đổi cột và trục tiền; chi tiết vẫn gồm cả thu và chi. Giao dịch được nhóm theo ngày tạo.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Đóng'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '${widget.month.month}/${widget.month.year} · Chạm cột để xem',
+          style: const TextStyle(color: _muted, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: SegmentedButton<CashFlowPeriod>(
+            showSelectedIcon: false,
+            style: ButtonStyle(
+              backgroundColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.selected)
+                    ? AppColors.primary
+                    : AppColors.background,
+              ),
+              foregroundColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.selected)
+                    ? Colors.white
+                    : AppColors.ink,
+              ),
+              side: const WidgetStatePropertyAll(
+                BorderSide(color: AppColors.border),
+              ),
+            ),
+            segments: const [
+              ButtonSegment(value: CashFlowPeriod.day, label: Text('Ngày')),
+              ButtonSegment(value: CashFlowPeriod.week, label: Text('Tuần')),
+              ButtonSegment(value: CashFlowPeriod.month, label: Text('Tháng')),
+            ],
+            selected: {_period},
+            onSelectionChanged: _selectPeriod,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [_seriesChip(true), _seriesChip(false)],
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Chạm Thu nhập / Chi tiêu để lọc',
+          style: TextStyle(color: _muted, fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+        if (peak == 0)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(
+              child: Text('Chưa có dữ liệu cho loại dòng tiền đang chọn.'),
+            ),
+          )
+        else ...[
+          const Text(
+            'Đơn vị: ₫ (k = nghìn, tr = triệu, tỷ)',
+            style: TextStyle(color: _muted, fontSize: 11),
+          ),
+          const SizedBox(height: 8),
+          _chart(buckets, scale),
+          const SizedBox(height: 8),
+          if (_period == CashFlowPeriod.day)
+            const Text(
+              'Vuốt ngang để xem các ngày khác.',
+              style: TextStyle(color: _muted, fontSize: 12),
+            ),
+          for (final bucket in buckets.where((b) => b.start == _highlighted))
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.background,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _range(bucket),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        'Thu: ${_money(bucket.income)}',
+                        style: const TextStyle(
+                          color: _green,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'Chi: ${_money(bucket.expense)}',
+                        style: const TextStyle(
+                          color: _red,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  TextButton(
+                    onPressed: () => _showDetails(bucket),
+                    child: const Text('Xem chi tiết'),
+                  ),
+                ],
+              ),
+            ),
+        ],
+        const SizedBox(height: 8),
+        TextButton.icon(
+          onPressed: () => setState(() => _showTable = !_showTable),
+          icon: Icon(_showTable ? Icons.expand_less : Icons.expand_more),
+          label: Text(_showTable ? 'Ẩn bảng chi tiết' : 'Xem bảng chi tiết'),
+        ),
+        if (_showTable)
+          for (final bucket in buckets)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                _range(bucket),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              subtitle: Text(
+                'Thu ${_money(bucket.income)}\nChi ${_money(bucket.expense)}',
+                style: const TextStyle(fontSize: 12),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _showDetails(bucket),
+            ),
+      ],
+    );
+  }
 }

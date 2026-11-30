@@ -1,3 +1,5 @@
+import '../theme/app_theme.dart';
+
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -8,7 +10,9 @@ import '../utils/receipt_details.dart';
 import '../utils/receipt_duplicate.dart';
 
 class TransactionScreen extends StatefulWidget {
-  const TransactionScreen({super.key});
+  const TransactionScreen({super.key, this.openScanner = false});
+
+  final bool openScanner;
 
   @override
   State<TransactionScreen> createState() => _TransactionScreenState();
@@ -40,6 +44,16 @@ class _TransactionScreenState extends State<TransactionScreen> {
     }
     final suffix = 'Ngày hóa đơn: ${formatReceiptDate(date)}';
     return note.isEmpty ? suffix : '$note | $suffix';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.openScanner) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scanReceipt();
+      });
+    }
   }
 
   @override
@@ -351,7 +365,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
         : ['Lương', 'Thưởng', 'Được tặng', 'Thu nhập khác'];
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F7FF),
+      backgroundColor: AppColors.background,
       appBar: AppBar(title: const Text('Thêm giao dịch')),
       body: AbsorbPointer(
         absorbing: _isSaving,
@@ -405,7 +419,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Số tiền (VND)',
                         prefixIcon: Icon(Icons.payments_outlined),
-                        border: OutlineInputBorder(),
                       ),
                       validator: (value) {
                         final amount = int.tryParse(
@@ -474,7 +487,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
                           decoration: const InputDecoration(
                             labelText: 'Chọn ví',
                             prefixIcon: Icon(Icons.account_balance_wallet),
-                            border: OutlineInputBorder(),
                           ),
                           items: docs.map((doc) {
                             return DropdownMenuItem<String>(
@@ -518,7 +530,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Danh mục',
                         prefixIcon: Icon(Icons.category_outlined),
-                        border: OutlineInputBorder(),
                       ),
                       items: categories.map((category) {
                         return DropdownMenuItem<String>(
@@ -567,7 +578,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
                         labelText: 'Ghi chú',
                         hintText: 'Ví dụ: Ăn trưa',
                         prefixIcon: Icon(Icons.edit_note),
-                        border: OutlineInputBorder(),
                       ),
                     ),
 

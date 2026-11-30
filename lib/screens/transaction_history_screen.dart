@@ -3,6 +3,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/transaction_maintenance_service.dart';
+import '../theme/app_theme.dart';
+import '../utils/receipt_details.dart' show ReceiptDetailsParser;
 import 'edit_transaction_screen.dart';
 
 class TransactionHistoryScreen extends StatefulWidget {
@@ -38,22 +40,16 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
 
   void _notify(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _edit(
-    String id,
-    Map<String, dynamic> data,
-  ) async {
+  Future<void> _edit(String id, Map<String, dynamic> data) async {
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => EditTransactionScreen(
-          transactionId: id,
-          initialData: data,
-        ),
+        builder: (_) =>
+            EditTransactionScreen(transactionId: id, initialData: data),
       ),
     );
     if (changed == true) _notify('Đã cập nhật giao dịch và số dư ví.');
@@ -95,115 +91,217 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
     }
   }
 
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _historyStream;
+
+  String _query = '';
+  String _filter = 'all';
+
+  String _day(dynamic value) {
+    if (value is! Timestamp) return 'Không rõ ngày';
+    final dt = value.toDate();
+    return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
-      return const Scaffold(
-        body: Center(child: Text('Vui lòng đăng nhập')),
-      );
+      return const Scaffold(body: Center(child: Text('Vui lòng đăng nhập')));
     }
-
-    final stream = FirebaseFirestore.instance
+    final stream = _historyStream ??= FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
         .collection('transactions')
         .orderBy('createdAt', descending: true)
         .snapshots();
-
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F7FF),
       appBar: AppBar(title: const Text('Lịch sử giao dịch')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: stream,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Center(
-              child: Text('Không thể tải lịch sử: ${snapshot.error}'),
-            );
-          }
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final docs = snapshot.data!.docs;
-          if (docs.isEmpty) {
-            return const Center(child: Text('Chưa có giao dịch nào.'));
-          }
-
-          return ListView.separated(
-            padding: const EdgeInsets.all(14),
-            itemCount: docs.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              final doc = docs[index];
-              final data = doc.data();
-              final expense = data['type'] == 'expense';
-              final amount = ((data['amount'] as num?) ?? 0).toInt();
-              final busy = _busyIds.contains(doc.id);
-              final tone = expense ? Colors.red : Colors.green;
-              return Card(
-                color: Colors.white,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: tone.withValues(alpha: 0.10),
-                      child: Icon(
-                        expense ? Icons.arrow_upward : Icons.arrow_downward,
-                        color: tone,
-                      ),
-                    ),
-                    title: Text(
-                      (data['category'] as String?) ?? 'Khác',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text((data['note'] as String?) ?? ''),
-                        Text(_date(data['createdAt'])),
-                      ],
-                    ),
-                    isThreeLine: true,
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '${expense ? '-' : '+'}${_money(amount)}',
-                          style: TextStyle(
-                            color: tone,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        PopupMenuButton<String>(
-                          enabled: !busy,
-                          tooltip: 'Tùy chọn giao dịch',
-                          onSelected: (value) {
-                            if (value == 'edit') {
-                              _edit(doc.id, data);
-                            } else if (value == 'delete') {
-                              _delete(doc.id, data);
-                            }
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'edit',
-                              child: Text('Sửa giao dịch'),
-                            ),
-                            PopupMenuItem(
-                              value: 'delete',
-                              child: Text('Xóa giao dịch'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  onChanged: (value) => setState(() => _query = value.trim()),
+                  decoration: const InputDecoration(
+                    hintText: 'Tìm danh mục, ghi chú, số tiền',
+                    prefixIcon: Icon(Icons.search),
                   ),
                 ),
-              );
-            },
-          );
-        },
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final entry in const {
+                      'all': 'Tất cả',
+                      'expense': 'Khoản chi',
+                      'income': 'Khoản thu',
+                    }.entries)
+                      ChoiceChip(
+                        label: Text(entry.value),
+                        selected: _filter == entry.key,
+                        onSelected: (_) => setState(() => _filter = entry.key),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: stream,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(
+                    child: Text(
+                      'Không thể tải lịch sử. Kiểm tra kết nối mạng.',
+                    ),
+                  );
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final all = snapshot.data!.docs;
+                final needle = ReceiptDetailsParser.normalize(_query);
+                final docs = all.where((doc) {
+                  final data = doc.data();
+                  if (_filter != 'all' && data['type'] != _filter) return false;
+                  if (needle.isEmpty) return true;
+                  final amount = (data['amount'] as num?)?.toInt() ?? 0;
+                  final text =
+                      '${data['category'] ?? ''} ${data['note'] ?? ''} $amount ${_money(amount)} ${_date(data['createdAt'])}';
+                  return ReceiptDetailsParser.normalize(text).contains(needle);
+                }).toList();
+                if (docs.isEmpty) {
+                  return Center(
+                    child: Text(
+                      all.isEmpty
+                          ? 'Chưa có giao dịch nào.'
+                          : 'Không tìm thấy giao dịch phù hợp.',
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                  itemCount: docs.length,
+                  itemBuilder: (context, index) {
+                    final doc = docs[index];
+                    final data = doc.data();
+                    final day = _day(data['createdAt']);
+                    final firstOfDay =
+                        index == 0 ||
+                        day != _day(docs[index - 1].data()['createdAt']);
+                    final expense = data['type'] == 'expense';
+                    final amount = ((data['amount'] as num?) ?? 0).toInt();
+                    final busy = _busyIds.contains(doc.id);
+                    final tone = expense ? AppColors.expense : AppColors.income;
+                    final note = data['note'] as String? ?? '';
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (firstOfDay)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(2, 12, 2, 8),
+                            child: Text(
+                              day,
+                              style: const TextStyle(
+                                color: AppColors.muted,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                CircleAvatar(
+                                  backgroundColor: tone.withValues(alpha: 0.10),
+                                  foregroundColor: tone,
+                                  child: Icon(
+                                    expense
+                                        ? Icons.north_east
+                                        : Icons.south_west,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        (data['category'] as String?) ?? 'Khác',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${expense ? '−' : '+'}${_money(amount)}',
+                                        style: TextStyle(
+                                          color: tone,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 16,
+                                        ),
+                                      ),
+                                      if (note.isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          note,
+                                          style: const TextStyle(
+                                            color: AppColors.muted,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        _date(data['createdAt']),
+                                        style: const TextStyle(
+                                          color: AppColors.muted,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                PopupMenuButton<String>(
+                                  enabled: !busy,
+                                  tooltip: 'Tùy chọn giao dịch',
+                                  onSelected: (value) {
+                                    if (value == 'edit') {
+                                      _edit(doc.id, data);
+                                    } else if (value == 'delete') {
+                                      _delete(doc.id, data);
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'edit',
+                                      child: Text('Sửa giao dịch'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('Xóa giao dịch'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

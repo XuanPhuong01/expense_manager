@@ -1,3 +1,4 @@
+import '../theme/app_theme.dart';
 
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -80,18 +81,13 @@ class _LoginScreenState extends State<LoginScreen> {
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_getErrorMessage(e.code)),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_getErrorMessage(e.code))));
     } catch (_) {
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Có lỗi xảy ra. Vui lòng thử lại!'),
-        ),
+        const SnackBar(content: Text('Có lỗi xảy ra. Vui lòng thử lại!')),
       );
     } finally {
       if (mounted) {
@@ -118,7 +114,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F7FF),
+      backgroundColor: AppColors.background,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -132,8 +128,8 @@ class _LoginScreenState extends State<LoginScreen> {
                   children: [
                     const Icon(
                       Icons.account_balance_wallet_rounded,
-                      size: 80,
-                      color: Color(0xFF4361EE),
+                      size: 64,
+                      color: AppColors.primary,
                     ),
                     const SizedBox(height: 20),
 
@@ -157,7 +153,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontSize: 15,
-                        color: Colors.grey,
+                        color: AppColors.muted,
                       ),
                     ),
 
@@ -165,11 +161,13 @@ class _LoginScreenState extends State<LoginScreen> {
 
                     TextFormField(
                       controller: _emailController,
+                      enabled: !_isLoading,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.next,
                       keyboardType: TextInputType.emailAddress,
                       decoration: const InputDecoration(
                         labelText: 'Email',
                         prefixIcon: Icon(Icons.email_outlined),
-                        border: OutlineInputBorder(),
                       ),
                       validator: (value) {
                         final email = (value ?? '').trim();
@@ -178,9 +176,8 @@ class _LoginScreenState extends State<LoginScreen> {
                           return 'Vui lòng nhập email';
                         }
 
-                        if (!RegExp(
-                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                        ).hasMatch(email)) {
+                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                            .hasMatch(email)) {
                           return 'Email không hợp lệ';
                         }
 
@@ -192,11 +189,14 @@ class _LoginScreenState extends State<LoginScreen> {
 
                     TextFormField(
                       controller: _passwordController,
+                      enabled: !_isLoading,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       obscureText: _hidePassword,
                       decoration: InputDecoration(
                         labelText: 'Mật khẩu',
                         prefixIcon: const Icon(Icons.lock_outline),
-                        border: const OutlineInputBorder(),
+
                         suffixIcon: IconButton(
                           icon: Icon(
                             _hidePassword
@@ -228,11 +228,11 @@ class _LoginScreenState extends State<LoginScreen> {
 
                       TextFormField(
                         controller: _confirmController,
+                        enabled: !_isLoading,
                         obscureText: true,
                         decoration: const InputDecoration(
                           labelText: 'Nhập lại mật khẩu',
                           prefixIcon: Icon(Icons.lock_reset),
-                          border: OutlineInputBorder(),
                         ),
                         validator: (value) {
                           if (value != _passwordController.text) {
@@ -251,7 +251,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       child: ElevatedButton(
                         onPressed: _isLoading ? null : _submit,
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF4361EE),
+                          backgroundColor: AppColors.primary,
                           foregroundColor: Colors.white,
                         ),
                         child: _isLoading
@@ -259,9 +259,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                 color: Colors.white,
                               )
                             : Text(
-                                _isRegistering
-                                    ? 'ĐĂNG KÝ'
-                                    : 'ĐĂNG NHẬP',
+                                _isRegistering ? 'ĐĂNG KÝ' : 'ĐĂNG NHẬP',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 16,
