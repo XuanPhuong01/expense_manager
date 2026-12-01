@@ -5,7 +5,7 @@
 ### Thiết kế và xây dựng ứng dụng di động quản lý chi tiêu cá nhân
 
 **Đồ án tốt nghiệp · Kỹ thuật phần mềm · Đại học Kỹ thuật Công nghiệp – Đại học Thái Nguyên**
-
+**Nguyễn Thị Xuân Phương, MSSV: K225480106054.**
 ![Flutter](https://img.shields.io/badge/Flutter-Mobile-02569B?logo=flutter&logoColor=white)
 ![Dart](https://img.shields.io/badge/Dart-3.13-0175C2?logo=dart&logoColor=white)
 ![Firebase](https://img.shields.io/badge/Firebase-Backend-FFCA28?logo=firebase&logoColor=black)
