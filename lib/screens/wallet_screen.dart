@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/budget_service.dart';
+import '../utils/budget_insights.dart';
 import '../theme/app_theme.dart';
 import 'transaction_screen.dart';
 import 'budget_screen.dart';
@@ -185,7 +186,8 @@ class WalletScreen extends StatelessWidget {
           final wallets = walletSnapshot.data?.docs;
           final balance = wallets?.fold<int>(
             0,
-            (runningTotal, doc) => runningTotal + ((doc.data()['balance'] as num?)?.toInt() ?? 0),
+            (runningTotal, doc) =>
+                runningTotal + ((doc.data()['balance'] as num?)?.toInt() ?? 0),
           );
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -447,14 +449,12 @@ class WalletScreen extends StatelessWidget {
                               limits[key] = limit;
                             }
                           }
-                          final total = limits.values.fold<int>(
-                            0,
-                            (runningTotal, n) => runningTotal + n,
-                          );
-                          final used = limits.keys.fold<int>(
-                            0,
-                            (runningTotal, key) => runningTotal + (spending[labels[key]] ?? 0),
-                          );
+                          final overview = BudgetOverview.calculate({
+                            for (final entry in limits.entries)
+                              labels[entry.key] ?? entry.key: entry.value,
+                          }, spending);
+                          final total = overview.totalLimit;
+                          final used = overview.usedWithLimit;
                           return Card(
                             child: Padding(
                               padding: const EdgeInsets.all(16),
@@ -467,7 +467,7 @@ class WalletScreen extends StatelessWidget {
                                     )
                                   else ...[
                                     Text(
-                                      'Đã chi trong mục có hạn mức: ${_formatMoney(used)} đ / ${_formatMoney(total)} đ',
+                                      'Đã chi ở mục có hạn mức: ${_formatMoney(used)} đ / ${_formatMoney(total)} đ',
                                     ),
                                     const SizedBox(height: 10),
                                     LinearProgressIndicator(
@@ -482,11 +482,38 @@ class WalletScreen extends StatelessWidget {
                                     ),
                                     const SizedBox(height: 8),
                                     Text(
-                                      '${used > total ? 'Vượt' : 'Còn'} ${_formatMoney((total - used).abs())} đ',
+                                      '${used > total ? 'Vượt tổng' : 'Còn theo tổng hạn mức'} ${_formatMoney((total - used).abs())} đ',
                                       style: TextStyle(
                                         color: used > total
                                             ? AppColors.expense
                                             : AppColors.muted,
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'Tổng chi tháng: ${_formatMoney(used + overview.unbudgetedSpending)} đ',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if (overview.overCount > 0 ||
+                                      overview.atLimitCount > 0) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      '${overview.overCount} mục vượt · ${overview.atLimitCount} mục hết hạn mức',
+                                      style: const TextStyle(
+                                        color: AppColors.expense,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                  if (overview.unbudgetedSpending > 0) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'Chi chưa có hạn mức: ${_formatMoney(overview.unbudgetedSpending)} đ',
+                                      style: const TextStyle(
+                                        color: AppColors.warning,
                                       ),
                                     ),
                                   ],

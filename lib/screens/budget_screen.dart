@@ -3,7 +3,9 @@ import '../theme/app_theme.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
+import '../utils/receipt_details.dart' show formatReceiptMoney;
+import 'receipt_scan_screen.dart' show ReceiptMoneyFormatter;
 
 import '../services/budget_service.dart';
 import '../utils/budget_insights.dart';
@@ -40,6 +42,152 @@ class _BudgetScreenState extends State<BudgetScreen> {
 
   final BudgetService _service = BudgetService();
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _budgetStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _transactionStream;
+  bool _saving = false;
+  int _filter = 0;
+  int _loadRevision = 0;
+
+  bool get _isCurrentMonth {
+    final now = DateTime.now();
+    return now.year == _month.year && now.month == _month.month;
+  }
+
+  void _selectMonth(DateTime month) {
+    if (_saving || month.year < 2000 || month.year > 2099) return;
+    setState(() {
+      _month = DateTime(month.year, month.month);
+      _budgetStream = null;
+      _transactionStream = null;
+      _filter = 0;
+    });
+  }
+
+  void _retryLoading() {
+    if (_saving) return;
+    setState(() {
+      _loadRevision++;
+      _budgetStream = null;
+      _transactionStream = null;
+    });
+  }
+
+  Widget _loadState({String? error}) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      children: [
+        _monthPicker(),
+        const SizedBox(height: 24),
+        if (error == null)
+          const Center(child: CircularProgressIndicator())
+        else ...[
+          const Icon(
+            Icons.cloud_off_outlined,
+            size: 40,
+            color: AppColors.muted,
+          ),
+          const SizedBox(height: 12),
+          Text(error, textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _saving ? null : _retryLoading,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Thử lại'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _copyPrevious() async {
+    if (_saving) return;
+    final target = _month;
+    final previous = DateTime(target.year, target.month - 1);
+    setState(() => _saving = true);
+    try {
+      final old = await _service.readLimits(previous);
+      final current = await _service.readLimits(target);
+      final missing = BudgetPlanning.missingLimits(old, current.keys.toSet());
+      if (!mounted) return;
+      if (missing.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Không có hạn mức mới để sao chép từ tháng trước.'),
+          ),
+        );
+        return;
+      }
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Dùng hạn mức tháng trước'),
+          scrollable: true,
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Tháng ${previous.month}/${previous.year} → ${target.month}/${target.year}',
+              ),
+              const SizedBox(height: 12),
+              for (final category in _categories)
+                if (missing.containsKey(category.key))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      '${category.label}: ${_money(missing[category.key]!)}',
+                    ),
+                  ),
+              const Divider(),
+              Text(
+                'Tổng hạn mức thêm: ${_money(missing.values.fold<int>(0, (total, value) => total + value))}',
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Chỉ thêm các mục chưa đặt. Không sao chép giao dịch, không đổi số dư ví và không ghi đè hạn mức hiện có.',
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Sao chép'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      final count = await _service.copyMissingLimits(
+        month: target,
+        limits: missing,
+      );
+      if (!mounted) return;
+      setState(() => _filter = 0);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã thêm $count hạn mức. Các hạn mức có sẵn được giữ nguyên.',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Không thể sao chép. Hãy kiểm tra kết nối mạng và thử lại.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   String _money(int amount) {
     final digits = amount.abs().toString().replaceAllMapped(
@@ -50,31 +198,70 @@ class _BudgetScreenState extends State<BudgetScreen> {
   }
 
   void _moveMonth(int delta) {
-    setState(() {
-      _month = DateTime(_month.year, _month.month + delta);
-    });
+    _selectMonth(DateTime(_month.year, _month.month + delta));
   }
 
-  Future<void> _editBudget(_BudgetCategory category, int? current) async {
+  Future<void> _editBudget(
+    _BudgetCategory category,
+    int? current,
+    int spent,
+  ) async {
+    if (_saving) return;
     final selectedMonth = _month;
     final limit = await showDialog<int>(
       context: context,
       builder: (context) => _BudgetEditorDialog(
         categoryName: category.label,
         currentLimit: current,
+        spent: spent,
       ),
     );
     if (limit == null || !mounted) return;
 
-    try {
-      await _service.saveBudget(
-        month: selectedMonth,
-        categoryKey: category.key,
-        limit: limit,
+    if (limit == 0) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Bỏ hạn mức?'),
+          content: Text(
+            'Bỏ hạn mức ${category.label} trong tháng đã chọn. Các giao dịch và số dư ví vẫn được giữ nguyên.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Bỏ hạn mức'),
+            ),
+          ],
+        ),
       );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() => _saving = true);
+    try {
+      if (limit == 0) {
+        await _service.removeBudget(
+          month: selectedMonth,
+          categoryKey: category.key,
+        );
+      } else {
+        await _service.saveBudget(
+          month: selectedMonth,
+          categoryKey: category.key,
+          limit: limit,
+        );
+      }
       if (!mounted) return;
+      setState(() => _filter = 0);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Đã lưu ngân sách thành công')),
+        SnackBar(
+          content: Text(
+            limit == 0 ? 'Đã bỏ hạn mức' : 'Đã lưu ngân sách thành công',
+          ),
+        ),
       );
     } on FirebaseException catch (error) {
       if (!mounted) return;
@@ -86,7 +273,92 @@ class _BudgetScreenState extends State<BudgetScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Không thể lưu ngân sách: $error')),
       );
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
+  }
+
+  void _showExpenses(
+    _BudgetCategory category,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    final matches =
+        docs.where((doc) {
+          final data = doc.data();
+          return data['type'] == 'expense' &&
+              data['amount'] is num &&
+              data['category'] == category.label;
+        }).toList()..sort((a, b) {
+          final left = a.data()['createdAt'] as Timestamp?;
+          final right = b.data()['createdAt'] as Timestamp?;
+          return (right?.millisecondsSinceEpoch ?? 0).compareTo(
+            left?.millisecondsSinceEpoch ?? 0,
+          );
+        });
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: FractionallySizedBox(
+          heightFactor: .72,
+          child: Column(
+            children: [
+              ListTile(
+                title: Text(
+                  category.label,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  '${matches.length} khoản chi · tháng ${_month.month}/${_month.year}',
+                ),
+              ),
+              Expanded(
+                child: matches.isEmpty
+                    ? const Center(child: Text('Chưa có khoản chi trong tháng'))
+                    : ListView.separated(
+                        itemCount: matches.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (context, index) {
+                          final data = matches[index].data();
+                          final date = (data['createdAt'] as Timestamp?)
+                              ?.toDate();
+                          final note = (data['note'] as String?) ?? '';
+                          return ListTile(
+                            leading: Icon(category.icon, color: _blue),
+                            title: Text(
+                              _money((data['amount'] as num).toInt()),
+                              style: const TextStyle(
+                                color: _red,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            subtitle: Text(
+                              [
+                                if (date != null)
+                                  '${date.day}/${date.month}/${date.year}',
+                                if (note.isNotEmpty) note,
+                              ].join(' · '),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Đóng'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -106,15 +378,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
         ),
       ),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: _service.watchBudgets(_month),
+        key: ValueKey((BudgetService.monthKey(_month), _loadRevision)),
+        stream: _budgetStream ??= _service.watchBudgets(_month),
         builder: (context, budgetsSnapshot) {
           if (budgetsSnapshot.hasError) {
-            return const Center(
-              child: Text('Không thể tải ngân sách. Kiểm tra Firestore Rules.'),
-            );
+            return _loadState(error: 'Không thể tải ngân sách. Hãy thử lại.');
           }
           if (!budgetsSnapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
+            return _loadState();
           }
 
           final limits = <String, int>{};
@@ -128,15 +399,16 @@ class _BudgetScreenState extends State<BudgetScreen> {
           }
 
           return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: _service.watchTransactions(_month),
+            key: ValueKey((BudgetService.monthKey(_month), _loadRevision)),
+            stream: _transactionStream ??= _service.watchTransactions(_month),
             builder: (context, transactionsSnapshot) {
               if (transactionsSnapshot.hasError) {
-                return const Center(
-                  child: Text('Không thể tải giao dịch trong tháng.'),
+                return _loadState(
+                  error: 'Không thể tải giao dịch trong tháng.',
                 );
               }
               if (!transactionsSnapshot.hasData) {
-                return const Center(child: CircularProgressIndicator());
+                return _loadState();
               }
 
               final spending = <String, int>{};
@@ -146,31 +418,138 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   continue;
                 }
                 final categoryName = data['category'];
-                for (final category in _categories) {
-                  if (categoryName == category.label) {
-                    spending[category.key] =
-                        (spending[category.key] ?? 0) +
-                        (data['amount'] as num).toInt();
-                    break;
-                  }
-                }
+                final matches = _categories.where(
+                  (category) => categoryName == category.label,
+                );
+                final key = matches.isEmpty
+                    ? 'unmapped:$categoryName'
+                    : matches.first.key;
+                spending[key] =
+                    (spending[key] ?? 0) + (data['amount'] as num).toInt();
               }
 
-              final totalLimit = limits.values.fold<int>(
-                0,
-                (runningTotal, limit) => runningTotal + limit,
+              final overview = BudgetOverview.calculate(limits, spending);
+              final ordered = [..._categories];
+              for (final key in spending.keys) {
+                if (key.startsWith('unmapped:')) {
+                  ordered.add(
+                    _BudgetCategory(
+                      key,
+                      key.substring('unmapped:'.length),
+                      Icons.category_outlined,
+                    ),
+                  );
+                }
+              }
+              final today = DateTime.now();
+              BudgetStatus status(_BudgetCategory category) =>
+                  BudgetPlanning.status(
+                    limits[category.key],
+                    spending[category.key] ?? 0,
+                  );
+              final risks = {
+                for (final category in ordered)
+                  category.key: BudgetPlanning.projectedRisk(
+                    limit: limits[category.key],
+                    spent: spending[category.key] ?? 0,
+                    month: _month,
+                    today: today,
+                  ),
+              };
+              bool needsReview(_BudgetCategory category) =>
+                  BudgetPlanning.needsReview(
+                    status(category),
+                    projectedRisk: risks[category.key] ?? false,
+                  );
+              int rank(_BudgetCategory category) => BudgetPlanning.reviewRank(
+                status(category),
+                projectedRisk: risks[category.key] ?? false,
               );
-              final totalUsed = limits.keys.fold<int>(
-                0,
-                (runningTotal, key) => runningTotal + (spending[key] ?? 0),
-              );
+              ordered.sort((a, b) {
+                final order = rank(a).compareTo(rank(b));
+                return order != 0 ? order : a.label.compareTo(b.label);
+              });
+              final attention = ordered.where(needsReview).length;
+              final planned = ordered
+                  .where((c) => limits.containsKey(c.key))
+                  .length;
+              final visible = ordered
+                  .where(
+                    (c) => switch (_filter) {
+                      1 => needsReview(c),
+                      2 => limits.containsKey(c.key),
+                      3 => !limits.containsKey(c.key),
+                      _ => true,
+                    },
+                  )
+                  .toList();
+              final cached =
+                  budgetsSnapshot.data!.metadata.isFromCache ||
+                  transactionsSnapshot.data!.metadata.isFromCache;
+              final pending =
+                  budgetsSnapshot.data!.metadata.hasPendingWrites ||
+                  transactionsSnapshot.data!.metadata.hasPendingWrites;
 
               return ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
                 children: [
                   _monthPicker(),
+                  if (!_isCurrentMonth)
+                    Align(
+                      alignment: Alignment.center,
+                      child: TextButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () => _selectMonth(DateTime.now()),
+                        icon: const Icon(Icons.today_outlined),
+                        label: const Text('Về tháng hiện tại'),
+                      ),
+                    ),
                   const SizedBox(height: 16),
-                  _summaryCard(totalLimit, totalUsed),
+                  if (_saving) const LinearProgressIndicator(),
+                  if (cached || pending) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Text(
+                        pending ? 'Có thay đổi đang chờ đồng bộ.' : 'Đang xem dữ liệu lưu trên máy; có thể chưa cập nhật.',
+                        style: const TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                  _summaryCard(overview),
+                  const SizedBox(height: 10),
+                  if (attention > 0) ...[
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: ListTile(
+                        leading: const Icon(
+                          Icons.info_outline,
+                          color: AppColors.warning,
+                        ),
+                        title: Text(
+                          '$attention danh mục cần chú ý',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: const Text(
+                          'Vượt, sắp hết, dự báo vượt hoặc chưa có hạn mức',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => setState(() => _filter = 1),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  OutlinedButton.icon(
+                    onPressed:
+                        _saving || (_month.year == 2000 && _month.month == 1)
+                        ? null
+                        : _copyPrevious,
+                    icon: const Icon(Icons.copy_all_outlined),
+                    label: const Text('Dùng hạn mức tháng trước'),
+                  ),
                   const SizedBox(height: 20),
                   const Text(
                     'Ngân sách theo danh mục',
@@ -182,19 +561,67 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 12),
-                  for (final category in _categories) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final entry in [
+                        'Tất cả (${ordered.length})',
+                        'Cần chú ý ($attention)',
+                        'Đã đặt ($planned)',
+                        'Chưa đặt (${ordered.length - planned})',
+                      ].asMap().entries)
+                        ChoiceChip(
+                          label: Text(entry.value),
+                          selected: _filter == entry.key,
+                          onSelected: (_) =>
+                              setState(() => _filter = entry.key),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (visible.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        children: [
+                          Icon(
+                            _filter == 1
+                                ? Icons.check_circle_outline
+                                : Icons.category_outlined,
+                            color: AppColors.muted,
+                            size: 32,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _filter == 1
+                                ? 'Chưa có mục cần chú ý theo dữ liệu hiện có.'
+                                : 'Không có danh mục phù hợp.',
+                            textAlign: TextAlign.center,
+                          ),
+                          TextButton(
+                            onPressed: () => setState(() => _filter = 0),
+                            child: const Text('Xem tất cả danh mục'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  for (final category in visible) ...[
                     _categoryCard(
                       category,
                       limit: limits[category.key],
                       spent: spending[category.key] ?? 0,
+                      today: today,
+                      onDetails: () => _showExpenses(
+                        category,
+                        transactionsSnapshot.data!.docs,
+                      ),
                     ),
                     const SizedBox(height: 10),
                   ],
                   const SizedBox(height: 8),
                   const Text(
-                    'Ngân sách là hạn mức dự kiến. Số đã chi lấy từ các '
-                    'giao dịch, không trừ trực tiếp vào hạn mức và không '
-                    'tính số dư ban đầu của ví là thu nhập.',
+                    'Hạn mức là kế hoạch, không phải số dư ví. Chi tiêu tính theo ngày tạo giao dịch.',
                     style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
                 ],
@@ -217,7 +644,9 @@ class _BudgetScreenState extends State<BudgetScreen> {
         children: [
           IconButton(
             tooltip: 'Tháng trước',
-            onPressed: () => _moveMonth(-1),
+            onPressed: _saving || (_month.year == 2000 && _month.month == 1)
+                ? null
+                : () => _moveMonth(-1),
             icon: const Icon(Icons.chevron_left),
           ),
           Expanded(
@@ -229,7 +658,9 @@ class _BudgetScreenState extends State<BudgetScreen> {
           ),
           IconButton(
             tooltip: 'Tháng sau',
-            onPressed: () => _moveMonth(1),
+            onPressed: _saving || (_month.year == 2099 && _month.month == 12)
+                ? null
+                : () => _moveMonth(1),
             icon: const Icon(Icons.chevron_right),
           ),
         ],
@@ -237,17 +668,75 @@ class _BudgetScreenState extends State<BudgetScreen> {
     );
   }
 
-  Widget _summaryCard(int totalLimit, int totalUsed) {
-    final hasBudget = totalLimit > 0;
-    final remaining = totalLimit - totalUsed;
-    final insights = hasBudget
+  void _showBreakdown(BudgetOverview overview) {
+    final insights = overview.totalLimit > 0
         ? BudgetInsights.calculate(
-            limit: totalLimit,
-            spent: totalUsed,
+            limit: overview.totalLimit,
+            spent: overview.usedWithLimit,
             month: _month,
             today: DateTime.now(),
           )
         : null;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Chi tiết ngân sách'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Tổng chi tháng: ${_money(overview.usedWithLimit + overview.unbudgetedSpending)}',
+            ),
+            const SizedBox(height: 8),
+            Text('Chi ở mục đã đặt: ${_money(overview.usedWithLimit)}'),
+            Text('Chi ở mục chưa đặt: ${_money(overview.unbudgetedSpending)}'),
+            const Divider(),
+            Text(
+              'Còn ở các mục chưa hết: ${_money(overview.remainingInCategories)}',
+            ),
+            Text('Tổng vượt từng mục: ${_money(overview.overage)}'),
+            Text(
+              '${overview.overCount} mục vượt · ${overview.atLimitCount} mục hết hạn mức',
+            ),
+            if (overview.overCount == 0 &&
+                overview.atLimitCount == 0 &&
+                overview.unbudgetedSpending == 0 &&
+                insights != null &&
+                insights.suggestedDaily != null) ...[
+              const Divider(),
+              Text(
+                'Mức tham khảo theo tổng: ${_money(insights.suggestedDaily!)} / ngày trong ${insights.daysRemaining} ngày còn lại (tính cả hôm nay).',
+              ),
+            ],
+            if (insights != null && insights.projectedOverLimit) ...[
+              const Divider(),
+              Text(
+                'Ước tính cuối tháng ở các mục đã đặt: ${_money(insights.projectedSpending!)}. Đây là phép ngoại suy từ chi tiêu đã ghi nhận, không phải dự đoán chắc chắn.',
+              ),
+            ],
+            const SizedBox(height: 12),
+            const Text(
+              'Còn theo tổng hạn mức = tổng hạn mức trừ chi ở các mục đã đặt. Không phải số dư ví hoặc số tiền chắc chắn có thể chi.',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryCard(BudgetOverview overview) {
+    final totalLimit = overview.totalLimit;
+    final used = overview.usedWithLimit;
+    final remaining = overview.netRemaining;
+    final hasBudget = totalLimit > 0;
     return Container(
       decoration: BoxDecoration(
         gradient: const LinearGradient(colors: [AppColors.deepBlue, _blue]),
@@ -258,14 +747,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'TỔNG HẠN MỨC ĐÃ ĐẶT',
+            'TỔNG HẠN MỨC',
             style: TextStyle(
               color: Color(0xFFDCE4FF),
               fontSize: 12,
               fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
           Text(
             hasBudget ? _money(totalLimit) : 'Chưa đặt ngân sách',
             style: const TextStyle(
@@ -276,42 +765,62 @@ class _BudgetScreenState extends State<BudgetScreen> {
           ),
           const SizedBox(height: 12),
           Text(
-            hasBudget
-                ? 'Chi trong các mục có hạn mức: ${_money(totalUsed)}  •  '
-                      '${remaining >= 0 ? 'Còn' : 'Vượt'}: ${_money(remaining.abs())}'
-                : 'Chọn một danh mục bên dưới để bắt đầu.',
-            style: const TextStyle(color: Color(0xFFE2E9FF)),
+            'Tổng chi tháng: ${_money(used + overview.unbudgetedSpending)}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           if (hasBudget) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 6),
+            Text(
+              'Chi ở mục đã đặt: ${_money(used)}',
+              style: const TextStyle(color: Color(0xFFDCE4FF), fontSize: 13),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${remaining < 0 ? 'Vượt tổng hạn mức' : 'Còn theo tổng hạn mức'}: ${_money(remaining.abs())}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 16,
+              ),
+            ),
+            const SizedBox(height: 12),
             LinearProgressIndicator(
-              value: (totalUsed / totalLimit).clamp(0.0, 1.0).toDouble(),
+              value: (used / totalLimit).clamp(0.0, 1.0).toDouble(),
               minHeight: 8,
               borderRadius: BorderRadius.circular(12),
               color: remaining < 0 ? const Color(0xFFFFB4B4) : Colors.white,
               backgroundColor: const Color(0xFF7287DA),
             ),
           ],
-          if (insights?.suggestedDaily != null) ...[
-            const SizedBox(height: 12),
+          if (overview.unbudgetedSpending > 0) ...[
+            const SizedBox(height: 8),
             Text(
-              'Tham khảo: ${_money(insights!.suggestedDaily!)} / ngày '
-              'trong ${insights.daysRemaining} ngày còn lại (tính cả hôm nay).',
+              'Chi chưa có hạn mức: ${_money(overview.unbudgetedSpending)}',
+              style: const TextStyle(color: Color(0xFFFFDE94)),
+            ),
+          ],
+          if (overview.overCount > 0 || overview.atLimitCount > 0) ...[
+            const SizedBox(height: 8),
+            Text(
+              '${overview.overCount} mục vượt · ${overview.atLimitCount} mục hết hạn mức',
               style: const TextStyle(
-                color: Colors.white,
-                fontSize: 13,
+                color: Color(0xFFFFDE94),
                 fontWeight: FontWeight.w600,
               ),
             ),
           ],
-          if (insights?.projectedOverLimit == true) ...[
-            const SizedBox(height: 8),
-            const Text(
-              'Lưu ý: Theo mức chi trung bình từ đầu tháng, bạn có nguy cơ '
-              'vượt tổng ngân sách nếu giữ tốc độ này.',
-              style: TextStyle(color: Color(0xFFFFDE94), fontSize: 12),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              onPressed: () => _showBreakdown(overview),
+              icon: const Icon(Icons.info_outline, size: 18),
+              label: const Text('Xem cách tính'),
             ),
-          ],
+          ),
         ],
       ),
     );
@@ -321,6 +830,8 @@ class _BudgetScreenState extends State<BudgetScreen> {
     _BudgetCategory category, {
     required int? limit,
     required int spent,
+    required DateTime today,
+    required VoidCallback onDetails,
   }) {
     final ratio = limit == null ? 0.0 : spent / limit;
     final isOver = limit != null && spent > limit;
@@ -332,13 +843,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
             limit: limit,
             spent: spent,
             month: _month,
-            today: DateTime.now(),
+            today: today,
           );
 
+    final isRisk = insights?.projectedOverLimit == true;
     final statusColor = isOver || isAtLimit
         ? _red
-        : isNear
-        ? const Color(0xFFF59E0B)
+        : isNear || isRisk
+        ? AppColors.warning
         : _green;
     final status = isOver
         ? 'Đã vượt ngân sách'
@@ -346,13 +858,13 @@ class _BudgetScreenState extends State<BudgetScreen> {
         ? 'Đã dùng hết ngân sách'
         : isNear
         ? 'Sắp hết ngân sách'
+        : isRisk
+        ? 'Có nguy cơ vượt'
         : 'Trong hạn mức';
     final String? warning = isOver
         ? 'Đã vượt ${_money(spent - limit)} so với hạn mức.'
         : isAtLimit
         ? 'Bạn đã dùng hết hạn mức danh mục này.'
-        : isNear
-        ? 'Sắp hết ngân sách, còn ${_money(limit - spent)}.'
         : null;
 
     return Card(
@@ -395,16 +907,19 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     ],
                   ),
                 ),
-                IconButton(
-                  tooltip: limit == null ? 'Đặt ngân sách' : 'Sửa ngân sách',
-                  onPressed: () => _editBudget(category, limit),
-                  icon: Icon(
-                    limit == null
-                        ? Icons.add_circle_outline
-                        : Icons.edit_outlined,
-                    color: _blue,
+                if (BudgetPlanning.keys.contains(category.key))
+                  IconButton(
+                    tooltip: limit == null ? 'Đặt ngân sách' : 'Sửa ngân sách',
+                    onPressed: _saving
+                        ? null
+                        : () => _editBudget(category, limit, spent),
+                    icon: Icon(
+                      limit == null
+                          ? Icons.add_circle_outline
+                          : Icons.edit_outlined,
+                      color: _blue,
+                    ),
                   ),
-                ),
               ],
             ),
             if (limit != null) ...[
@@ -428,30 +943,33 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     ),
                   ),
                   Text(
-                    '${(ratio * 100).round()}%',
+                    BudgetOverview.usageLabel(spent, limit),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ],
               ),
-              if (insights?.suggestedDaily != null) ...[
+              if (insights != null && insights.remaining > 0) ...[
                 const SizedBox(height: 8),
                 Text(
-                  'Còn ${_money(insights!.remaining)} · '
-                  'Tham khảo ${_money(insights.suggestedDaily!)} / ngày',
-                  style: const TextStyle(
-                    color: Color(0xFF58657E),
-                    fontSize: 12,
-                  ),
+                  'Còn ${_money(insights.remaining)}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
+                if (insights.suggestedDaily != null && !isNear && !isRisk)
+                  Text(
+                    'Tham khảo ${_money(insights.suggestedDaily!)} / ngày',
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 12,
+                    ),
+                  ),
               ],
-              if (insights?.projectedOverLimit == true && !isNear) ...[
+              if (insights != null && insights.projectedOverLimit) ...[
                 const SizedBox(height: 8),
-                const Text(
-                  'Có nguy cơ vượt hạn mức nếu tiếp tục chi theo mức trung bình hiện tại.',
-                  style: TextStyle(
+                Text(
+                  'Ước tính cuối tháng: ${_money(insights.projectedSpending!)} (nếu giữ mức chi trung bình).',
+                  style: const TextStyle(
                     color: AppColors.warning,
                     fontSize: 12,
-                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -479,10 +997,24 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 ),
               ],
             ],
+            if (!BudgetPlanning.keys.contains(category.key))
+              const Text(
+                'Danh mục ngoài bộ danh mục ngân sách hiện tại.',
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            if (spent > 0)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: onDetails,
+                  icon: const Icon(Icons.receipt_long_outlined),
+                  label: const Text('Xem khoản chi'),
+                ),
+              ),
             if (limit == null && spent > 0) ...[
               const SizedBox(height: 10),
               const Text(
-                'Có chi tiêu nhưng chưa đặt hạn mức cho danh mục này.',
+                'Chưa có hạn mức cho khoản chi này.',
                 style: TextStyle(color: AppColors.warning, fontSize: 12),
               ),
             ],
@@ -497,10 +1029,12 @@ class _BudgetEditorDialog extends StatefulWidget {
   const _BudgetEditorDialog({
     required this.categoryName,
     required this.currentLimit,
+    required this.spent,
   });
 
   final String categoryName;
   final int? currentLimit;
+  final int spent;
 
   @override
   State<_BudgetEditorDialog> createState() => _BudgetEditorDialogState();
@@ -514,7 +1048,9 @@ class _BudgetEditorDialogState extends State<_BudgetEditorDialog> {
   void initState() {
     super.initState();
     _controller = TextEditingController(
-      text: widget.currentLimit?.toString() ?? '',
+      text: widget.currentLimit == null
+          ? ''
+          : formatReceiptMoney(widget.currentLimit!),
     );
   }
 
@@ -528,30 +1064,90 @@ class _BudgetEditorDialogState extends State<_BudgetEditorDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text('Ngân sách ${widget.categoryName}'),
+      scrollable: true,
       content: Form(
         key: _formKey,
-        child: TextFormField(
-          controller: _controller,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          inputFormatters: [
-            FilteringTextInputFormatter.digitsOnly,
-            LengthLimitingTextInputFormatter(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Đã chi khi mở hộp thoại: ${formatReceiptMoney(widget.spent)} đ',
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _controller,
+              onChanged: (_) => setState(() {}),
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [ReceiptMoneyFormatter()],
+              decoration: const InputDecoration(
+                labelText: 'Hạn mức (VND)',
+                hintText: 'Ví dụ: 500.000',
+              ),
+              validator: (value) {
+                final amount = int.tryParse((value ?? '').replaceAll('.', ''));
+                if (amount == null || amount < 1000 || amount > 999999999999) {
+                  return 'Nhập từ 1.000 đến 999.999.999.999đ';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final amount in [100000, 500000, 1000000, 2000000])
+                  ActionChip(
+                    label: Text('${formatReceiptMoney(amount)} đ'),
+                    onPressed: () => setState(() {
+                      _controller.text = formatReceiptMoney(amount);
+                      _controller.selection = TextSelection.collapsed(
+                        offset: _controller.text.length,
+                      );
+                    }),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Builder(
+              builder: (context) {
+                final amount = int.tryParse(
+                  _controller.text.replaceAll('.', ''),
+                );
+                if (amount == null || amount < 1000 || amount > 999999999999) {
+                  return const Text('Nhập hạn mức hoặc chọn mức nhanh.');
+                }
+                final delta = amount - widget.spent;
+                return Text(
+                  delta < 0
+                      ? 'Vượt ${formatReceiptMoney(delta.abs())} đ nếu lưu hạn mức này.'
+                      : delta == 0
+                      ? 'Đã dùng hết hạn mức nếu lưu.'
+                      : 'Còn ${formatReceiptMoney(delta)} đ theo hạn mức mới.',
+                  style: TextStyle(
+                    color: delta < 0
+                        ? AppColors.expense
+                        : delta == 0
+                        ? AppColors.warning
+                        : AppColors.income,
+                    fontWeight: FontWeight.w600,
+                  ),
+                );
+              },
+            ),
           ],
-          decoration: const InputDecoration(
-            labelText: 'Hạn mức (VND)',
-            hintText: 'Ví dụ: 500000',
-          ),
-          validator: (value) {
-            final amount = int.tryParse(value ?? '');
-            if (amount == null || amount < 1000 || amount > 999999999999) {
-              return 'Nhập từ 1.000 đến 999.999.999.999đ';
-            }
-            return null;
-          },
         ),
       ),
       actions: [
+        if (widget.currentLimit != null)
+          TextButton(
+            onPressed: () => Navigator.pop(context, 0),
+            child: const Text(
+              'Bỏ hạn mức',
+              style: TextStyle(color: AppColors.expense),
+            ),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Hủy'),
@@ -559,7 +1155,10 @@ class _BudgetEditorDialogState extends State<_BudgetEditorDialog> {
         FilledButton(
           onPressed: () {
             if (_formKey.currentState?.validate() != true) return;
-            Navigator.pop(context, int.parse(_controller.text));
+            Navigator.pop(
+              context,
+              int.parse(_controller.text.replaceAll('.', '')),
+            );
           },
           child: const Text('Lưu hạn mức'),
         ),

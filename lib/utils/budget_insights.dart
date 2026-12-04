@@ -63,3 +63,152 @@ class BudgetInsights {
     );
   }
 }
+
+/// Tổng hợp ngân sách, phân biệt phần còn ròng và phần vượt từng mục.
+class BudgetOverview {
+  const BudgetOverview._({
+    required this.totalLimit,
+    required this.usedWithLimit,
+    required this.unbudgetedSpending,
+    required this.remainingInCategories,
+    required this.overage,
+    required this.overCount,
+    required this.atLimitCount,
+  });
+
+  final int totalLimit;
+  final int usedWithLimit;
+  final int unbudgetedSpending;
+  final int remainingInCategories;
+  final int overage;
+  final int overCount;
+  final int atLimitCount;
+  int get netRemaining => totalLimit - usedWithLimit;
+
+  static BudgetOverview calculate(
+    Map<String, int> limits,
+    Map<String, int> spending,
+  ) {
+    var total = 0;
+    var used = 0;
+    var unbudgeted = 0;
+    var remaining = 0;
+    var overage = 0;
+    var overCount = 0;
+    var atLimitCount = 0;
+    for (final entry in limits.entries) {
+      if (entry.value <= 0) continue;
+      final spent = spending[entry.key] ?? 0;
+      total += entry.value;
+      used += spent;
+      final delta = entry.value - spent;
+      if (delta < 0) {
+        overage -= delta;
+        overCount++;
+      } else {
+        remaining += delta;
+        if (delta == 0) atLimitCount++;
+      }
+    }
+    for (final entry in spending.entries) {
+      if ((limits[entry.key] ?? 0) <= 0) unbudgeted += entry.value;
+    }
+    return BudgetOverview._(
+      totalLimit: total,
+      usedWithLimit: used,
+      unbudgetedSpending: unbudgeted,
+      remainingInCategories: remaining,
+      overage: overage,
+      overCount: overCount,
+      atLimitCount: atLimitCount,
+    );
+  }
+
+  static String usageLabel(int spent, int limit) {
+    if (spent > limit * 2) {
+      final tenths = (spent / limit * 10).round();
+      final value = tenths % 10 == 0
+          ? '${tenths ~/ 10}'
+          : '${tenths ~/ 10},${tenths % 10}';
+      return 'Gấp $value lần';
+    }
+    // Không làm tròn 99,9% lên 100% khi chưa dùng hết.
+    return '${spent < limit ? (spent * 100 ~/ limit) : (spent / limit * 100).round()}%';
+  }
+}
+
+/// Trạng thái dùng chung cho lọc, đếm và sắp xếp danh mục.
+enum BudgetStatus { over, exhausted, near, unplanned, within, unset }
+
+class BudgetPlanning {
+  static const keys = {
+    'food',
+    'transport',
+    'shopping',
+    'education',
+    'health',
+    'other',
+  };
+
+  static BudgetStatus status(int? limit, int spent) {
+    if (limit == null || limit <= 0) {
+      return spent > 0 ? BudgetStatus.unplanned : BudgetStatus.unset;
+    }
+    if (spent > limit) return BudgetStatus.over;
+    if (spent == limit) return BudgetStatus.exhausted;
+    if (spent * 5 >= limit * 4) return BudgetStatus.near;
+    return BudgetStatus.within;
+  }
+
+  static bool needsAttention(BudgetStatus status) =>
+      status == BudgetStatus.over ||
+      status == BudgetStatus.exhausted ||
+      status == BudgetStatus.near ||
+      status == BudgetStatus.unplanned;
+
+  /// Dùng chung một quy tắc dự báo cho thẻ danh mục và bộ lọc.
+  static bool projectedRisk({
+    required int? limit,
+    required int spent,
+    required DateTime month,
+    required DateTime today,
+  }) {
+    if (limit == null || limit <= 0 || spent < 0) return false;
+    return BudgetInsights.calculate(
+      limit: limit,
+      spent: spent,
+      month: month,
+      today: today,
+    ).projectedOverLimit;
+  }
+
+  /// Dự báo chỉ là cảnh báo tham khảo, không đổi trạng thái đã chi thực tế.
+  static bool needsReview(BudgetStatus status, {required bool projectedRisk}) =>
+      needsAttention(status) || projectedRisk;
+
+  /// Danh mục dự báo vượt được xếp trước các mục bình thường.
+  static int reviewRank(BudgetStatus status, {required bool projectedRisk}) {
+    if (status == BudgetStatus.within && projectedRisk) return 4;
+    return switch (status) {
+      BudgetStatus.over => 0,
+      BudgetStatus.exhausted => 1,
+      BudgetStatus.near => 2,
+      BudgetStatus.unplanned => 3,
+      BudgetStatus.within => 5,
+      BudgetStatus.unset => 6,
+    };
+  }
+
+  /// Chỉ sao chép hạn mức hợp lệ chưa tồn tại trong tháng đích.
+  static Map<String, int> missingLimits(
+    Map<String, int> previous,
+    Set<String> existing,
+  ) => {
+    for (final entry in previous.entries)
+      if (keys.contains(entry.key) &&
+          !existing.contains(entry.key) &&
+          entry.value >= 1000 &&
+          entry.value <= 999999999999)
+        entry.key: entry.value,
+  };
+}
