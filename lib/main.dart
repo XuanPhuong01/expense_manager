@@ -1,3 +1,4 @@
+import 'widgets/category_scope.dart';
 import 'screens/app_shell.dart';
 import 'theme/app_theme.dart';
 
@@ -25,6 +26,7 @@ class MyApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'Quản lý chi tiêu cá nhân',
       theme: AppTheme.light,
+      builder: (context, child) => CategoryHost(child: child!),
       home: const AuthGate(),
     );
   }

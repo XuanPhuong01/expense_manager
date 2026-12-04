@@ -1,3 +1,5 @@
+import '../widgets/category_scope.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -914,10 +916,16 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                             labelText: 'Danh mục gợi ý',
                             prefixIcon: Icon(Icons.category_outlined),
                           ),
-                          items: receiptCategories
+                          items: CategoryScope.of(context)
+                              .choices('expense', selected: _category)
                               .map(
-                                (c) =>
-                                    DropdownMenuItem(value: c, child: Text(c)),
+                                (c) => DropdownMenuItem(
+                                  value: c,
+                                  child: Text(
+                                    CategoryScope.of(context).label(c),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
                               )
                               .toList(),
                           onChanged: ready

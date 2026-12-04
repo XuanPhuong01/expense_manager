@@ -1,3 +1,5 @@
+import '../models/category_model.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -43,15 +45,7 @@ class BudgetService {
     required String categoryKey,
     required int limit,
   }) async {
-    const allowedKeys = {
-      'food',
-      'transport',
-      'shopping',
-      'education',
-      'health',
-      'other',
-    };
-    if (!allowedKeys.contains(categoryKey) ||
+    if (!CategoryCatalog.isBudgetKey(categoryKey) ||
         limit < 1000 ||
         limit > 999999999999) {
       throw ArgumentError('Han muc ngan sach khong hop le.');
@@ -72,15 +66,7 @@ class BudgetService {
     required DateTime month,
     required String categoryKey,
   }) async {
-    const allowedKeys = {
-      'food',
-      'transport',
-      'shopping',
-      'education',
-      'health',
-      'other',
-    };
-    if (!allowedKeys.contains(categoryKey)) {
+    if (!CategoryCatalog.isBudgetKey(categoryKey)) {
       throw ArgumentError('Danh mục ngân sách không hợp lệ.');
     }
     await _collection('budgets')
@@ -111,6 +97,9 @@ class BudgetService {
     }
     final candidates = BudgetPlanning.missingLimits(limits, <String>{});
     if (candidates.isEmpty) return 0;
+    if (candidates.keys.where(CategoryCatalog.isCustom).length > 18) {
+      throw StateError('Quá nhiều danh mục cá nhân để sao chép cùng lúc.');
+    }
     final collection = _collection('budgets');
     final key = monthKey(month);
     return _db.runTransaction<int>((transaction) async {

@@ -8,6 +8,39 @@ service cloud.firestore {
         && request.auth.uid == userId;
     }
 
+    function customCategory(id) {
+      return id.matches('^cat_[A-Za-z0-9]{20}$');
+    }
+
+    function categoryPath(userId, id) {
+      return /databases/$(database)/documents/users/$(userId)/categories/$(id);
+    }
+
+    function validCategoryReference(userId, id, kind) {
+      return !customCategory(id) || (
+        get(categoryPath(userId, id)).data.type == kind
+      );
+    }
+
+    function validCategoryData(data) {
+      return data.keys().hasAll(['name', 'type', 'icon', 'archived', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'type', 'icon', 'archived', 'updatedAt'])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 40
+        && data.type in ['expense', 'income']
+        && data.icon in ['other','home','gift','heart','school','food','travel','pet','bills','work']
+        && data.archived is bool && data.updatedAt == request.time;
+    }
+
+    match /users/{userId}/categories/{categoryId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && customCategory(categoryId)
+        && validCategoryData(request.resource.data) && request.resource.data.archived == false;
+      allow update: if isOwner(userId) && customCategory(categoryId)
+        && validCategoryData(request.resource.data)
+        && request.resource.data.type == resource.data.type;
+      allow delete: if false;
+    }
+
     function validWalletInfo(data) {
       return data.name is string
         && data.name.size() > 0
@@ -153,6 +186,7 @@ service cloud.firestore {
 
       allow create: if isOwner(userId)
         && validTransaction(request.resource.data)
+        && validCategoryReference(userId, request.resource.data.category, request.resource.data.type)
         && exists(walletPath(
           userId, request.resource.data.walletId
         ))
@@ -172,6 +206,7 @@ service cloud.firestore {
       // Không được chuyển ví hoặc đổi ngày tạo trong bản sửa này.
       allow update: if isOwner(userId)
         && validTransactionFields(request.resource.data)
+        && validCategoryReference(userId, request.resource.data.category, request.resource.data.type)
         && request.resource.data.walletId == resource.data.walletId
         && request.resource.data.createdAt == resource.data.createdAt
         && walletCorrectForEditedTransaction(
@@ -200,10 +235,12 @@ service cloud.firestore {
         && request.resource.data.month.matches(
           '^20[0-9]{2}-(0[1-9]|1[0-2])$'
         )
-        && request.resource.data.categoryKey in [
+        && request.resource.data.categoryKey is string
+        && (request.resource.data.categoryKey in [
           'food', 'transport', 'shopping',
           'education', 'health', 'other'
-        ]
+        ] || (customCategory(request.resource.data.categoryKey)
+          && validCategoryReference(userId, request.resource.data.categoryKey, 'expense')))
         && budgetId == request.resource.data.month
           + '_' + request.resource.data.categoryKey
         && request.resource.data.limit is int

@@ -43,7 +43,7 @@ void main() {
   });
   test('Tỷ lệ lớn và sát ngưỡng hiển thị rõ', () {
     expect(BudgetOverview.usageLabel(3000000, 100000), 'Gấp 30 lần');
-    expect(BudgetOverview.usageLabel(99999, 100000), '99%');
+    expect(BudgetOverview.usageLabel(99999, 100000), '99,9%');
     expect(BudgetOverview.usageLabel(100000, 100000), '100%');
     expect(BudgetOverview.usageLabel(225000, 100000), 'Gấp 2,3 lần');
   });

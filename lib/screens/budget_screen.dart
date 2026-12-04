@@ -1,3 +1,7 @@
+import '../models/category_model.dart';
+import '../widgets/category_scope.dart';
+import 'category_management_screen.dart';
+import 'edit_transaction_screen.dart';
 import '../theme/app_theme.dart';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -31,13 +35,27 @@ class _BudgetScreenState extends State<BudgetScreen> {
   static const _green = AppColors.income;
   static const _red = AppColors.expense;
 
-  static const _categories = <_BudgetCategory>[
+  static const _defaultCategories = <_BudgetCategory>[
     _BudgetCategory('food', 'Ăn uống', Icons.restaurant_outlined),
     _BudgetCategory('transport', 'Di chuyển', Icons.directions_bus_outlined),
     _BudgetCategory('shopping', 'Mua sắm', Icons.shopping_bag_outlined),
     _BudgetCategory('education', 'Học tập', Icons.school_outlined),
     _BudgetCategory('health', 'Sức khỏe', Icons.health_and_safety_outlined),
     _BudgetCategory('other', 'Khác', Icons.category_outlined),
+  ];
+
+  List<_BudgetCategory> _categoriesFor(
+    CategoryCatalog catalog, {
+    bool includeArchived = false,
+  }) => [
+    ..._defaultCategories,
+    for (final category in catalog.custom)
+      if (category.type == 'expense' && (includeArchived || !category.archived))
+        _BudgetCategory(
+          category.id,
+          category.name,
+          categoryIcon(category.icon),
+        ),
   ];
 
   final BudgetService _service = BudgetService();
@@ -102,17 +120,25 @@ class _BudgetScreenState extends State<BudgetScreen> {
   Future<void> _copyPrevious() async {
     if (_saving) return;
     final target = _month;
+    final catalog = CategoryScope.of(context);
+    final available = _categoriesFor(catalog);
     final previous = DateTime(target.year, target.month - 1);
     setState(() => _saving = true);
     try {
       final old = await _service.readLimits(previous);
       final current = await _service.readLimits(target);
-      final missing = BudgetPlanning.missingLimits(old, current.keys.toSet());
+      final activeKeys = available.map((c) => c.key).toSet();
+      final missing = BudgetPlanning.missingLimits({
+        for (final entry in old.entries)
+          if (activeKeys.contains(entry.key)) entry.key: entry.value,
+      }, current.keys.toSet());
       if (!mounted) return;
       if (missing.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Không có hạn mức mới để sao chép từ tháng trước.'),
+            content: Text(
+              'Không có hạn mức phù hợp cần thêm. Các hạn mức hiện có được giữ nguyên.',
+            ),
           ),
         );
         return;
@@ -130,7 +156,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 'Tháng ${previous.month}/${previous.year} → ${target.month}/${target.year}',
               ),
               const SizedBox(height: 12),
-              for (final category in _categories)
+              for (final category in available)
                 if (missing.containsKey(category.key))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -174,12 +200,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
           ),
         ),
       );
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Không thể sao chép. Hãy kiểm tra kết nối mạng và thử lại.',
+              error is StateError
+                  ? error.message.toString()
+                  : 'Không thể sao chép. Hãy kiểm tra kết nối mạng và thử lại.',
             ),
           ),
         );
@@ -238,7 +266,9 @@ class _BudgetScreenState extends State<BudgetScreen> {
           ],
         ),
       );
-      if (confirmed != true || !mounted) return;
+      if (confirmed != true || !mounted) {
+        return;
+      }
     }
     setState(() => _saving = true);
     try {
@@ -278,84 +308,187 @@ class _BudgetScreenState extends State<BudgetScreen> {
     }
   }
 
-  void _showExpenses(
+  Future<void> _showExpenses(
     _BudgetCategory category,
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-  ) {
+    int? limit,
+  ) async {
     final matches =
         docs.where((doc) {
           final data = doc.data();
           return data['type'] == 'expense' &&
               data['amount'] is num &&
-              data['category'] == category.label;
-        }).toList()..sort((a, b) {
-          final left = a.data()['createdAt'] as Timestamp?;
-          final right = b.data()['createdAt'] as Timestamp?;
-          return (right?.millisecondsSinceEpoch ?? 0).compareTo(
-            left?.millisecondsSinceEpoch ?? 0,
-          );
-        });
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: FractionallySizedBox(
-          heightFactor: .72,
-          child: Column(
-            children: [
-              ListTile(
-                title: Text(
-                  category.label,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  '${matches.length} khoản chi · tháng ${_month.month}/${_month.year}',
-                ),
+              CategoryCatalog.budgetKey(data['category'] as String? ?? '') ==
+                  category.key;
+        }).toList()..sort(
+          (a, b) =>
+              ((b.data()['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ??
+                      0)
+                  .compareTo(
+                    (a.data()['createdAt'] as Timestamp?)
+                            ?.millisecondsSinceEpoch ??
+                        0,
+                  ),
+        );
+
+    final total = matches.fold<int>(
+      0,
+      (runningTotal, doc) =>
+          runningTotal + (doc.data()['amount'] as num).toInt(),
+    );
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    final wallets = FirebaseFirestore.instance
+        .collection('users')
+        .doc(uid)
+        .collection('wallets')
+        .snapshots();
+    final selected =
+        await showModalBottomSheet<QueryDocumentSnapshot<Map<String, dynamic>>>(
+          context: context,
+          showDragHandle: true,
+          isScrollControlled: true,
+          useSafeArea: true,
+          backgroundColor: Colors.white,
+          builder: (context) => SafeArea(
+            top: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * .76,
               ),
-              Expanded(
-                child: matches.isEmpty
-                    ? const Center(child: Text('Chưa có khoản chi trong tháng'))
-                    : ListView.separated(
-                        itemCount: matches.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (context, index) {
-                          final data = matches[index].data();
-                          final date = (data['createdAt'] as Timestamp?)
-                              ?.toDate();
-                          final note = (data['note'] as String?) ?? '';
-                          return ListTile(
-                            leading: Icon(category.icon, color: _blue),
-                            title: Text(
-                              _money((data['amount'] as num).toInt()),
-                              style: const TextStyle(
-                                color: _red,
-                                fontWeight: FontWeight.w700,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Chi tiêu ${category.label}',
+                                style: Theme.of(context).textTheme.titleLarge,
                               ),
                             ),
-                            subtitle: Text(
-                              [
-                                if (date != null)
-                                  '${date.day}/${date.month}/${date.year}',
-                                if (note.isNotEmpty) note,
-                              ].join(' · '),
+                            IconButton(
+                              tooltip: 'Đóng',
+                              onPressed: () => Navigator.pop(context),
+                              icon: const Icon(Icons.close),
                             ),
-                          );
-                        },
-                      ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('Đóng'),
+                          ],
+                        ),
+                        Text(
+                          '${matches.length} khoản chi · tháng ${_month.month}/${_month.year}',
+                          style: const TextStyle(color: AppColors.muted),
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Tổng chi'),
+                              Text(
+                                _money(total),
+                                style: const TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                  color: _red,
+                                ),
+                              ),
+                              if (limit != null) ...[
+                                Text('Hạn mức: ${_money(limit)}'),
+                                Text(
+                                  total > limit
+                                      ? 'Vượt ${_money(total - limit)}'
+                                      : 'Còn ${_money(limit - total)}',
+                                  style: TextStyle(
+                                    color: total > limit ? _red : _green,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ] else
+                                const Text('Chưa đặt hạn mức'),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                  Flexible(
+                    child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: wallets,
+                      builder: (context, snapshot) {
+                        final names = <String, String>{
+                          for (final doc
+                              in snapshot.data?.docs ??
+                                  <
+                                    QueryDocumentSnapshot<Map<String, dynamic>>
+                                  >[])
+                            doc.id: doc.data()['name'] as String? ?? 'Ví',
+                        };
+                        return ListView.separated(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          itemCount: matches.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final doc = matches[index];
+                            final data = doc.data();
+                            final date = (data['createdAt'] as Timestamp?)
+                                ?.toDate();
+                            final note = data['note'] as String? ?? '';
+                            return ListTile(
+                              leading: Icon(category.icon, color: _blue),
+                              title: Text(
+                                _money((data['amount'] as num).toInt()),
+                                style: const TextStyle(
+                                  color: _red,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              subtitle: Text(
+                                [
+                                  if (date != null)
+                                    '${date.day}/${date.month}/${date.year}',
+                                  names[data['walletId']] ?? 'Ví chưa tải',
+                                  if (note.isNotEmpty) note,
+                                ].join(' · '),
+                              ),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () => Navigator.pop(context, doc),
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Đóng'),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
+        );
+    if (!mounted || selected == null) return;
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => EditTransactionScreen(
+          transactionId: selected.id,
+          initialData: selected.data(),
         ),
       ),
     );
@@ -367,6 +500,8 @@ class _BudgetScreenState extends State<BudgetScreen> {
       return const Scaffold(body: Center(child: Text('Vui lòng đăng nhập')));
     }
 
+    final catalog = CategoryScope.of(context);
+    final catalogReady = CategoryScope.available(context);
     return Scaffold(
       backgroundColor: _background,
       appBar: AppBar(
@@ -376,6 +511,19 @@ class _BudgetScreenState extends State<BudgetScreen> {
           'Ngân sách',
           style: TextStyle(fontWeight: FontWeight.w700),
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Quản lý danh mục',
+            icon: const Icon(Icons.category_outlined),
+            onPressed: _saving
+                ? null
+                : () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const CategoryManagementScreen(),
+                    ),
+                  ),
+          ),
+        ],
       ),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         key: ValueKey((BudgetService.monthKey(_month), _loadRevision)),
@@ -417,25 +565,28 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 if (data['type'] != 'expense' || data['amount'] is! num) {
                   continue;
                 }
-                final categoryName = data['category'];
-                final matches = _categories.where(
-                  (category) => categoryName == category.label,
+                final key = CategoryCatalog.budgetKey(
+                  data['category'] as String? ?? '',
                 );
-                final key = matches.isEmpty
-                    ? 'unmapped:$categoryName'
-                    : matches.first.key;
                 spending[key] =
                     (spending[key] ?? 0) + (data['amount'] as num).toInt();
               }
 
               final overview = BudgetOverview.calculate(limits, spending);
-              final ordered = [..._categories];
-              for (final key in spending.keys) {
-                if (key.startsWith('unmapped:')) {
+              final ordered = _categoriesFor(catalog, includeArchived: true)
+                  .where(
+                    (c) =>
+                        catalog.find(c.key)?.archived != true ||
+                        limits.containsKey(c.key) ||
+                        (spending[c.key] ?? 0) > 0,
+                  )
+                  .toList();
+              for (final key in {...spending.keys, ...limits.keys}) {
+                if (!ordered.any((c) => c.key == key)) {
                   ordered.add(
                     _BudgetCategory(
                       key,
-                      key.substring('unmapped:'.length),
+                      catalog.label(CategoryCatalog.transactionCategory(key)),
                       Icons.category_outlined,
                     ),
                   );
@@ -467,7 +618,13 @@ class _BudgetScreenState extends State<BudgetScreen> {
               );
               ordered.sort((a, b) {
                 final order = rank(a).compareTo(rank(b));
-                return order != 0 ? order : a.label.compareTo(b.label);
+                if (order != 0) return order;
+                final spendOrder = (spending[b.key] ?? 0).compareTo(
+                  spending[a.key] ?? 0,
+                );
+                return spendOrder != 0
+                    ? spendOrder
+                    : a.label.compareTo(b.label);
               });
               final attention = ordered.where(needsReview).length;
               final planned = ordered
@@ -544,7 +701,9 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   ],
                   OutlinedButton.icon(
                     onPressed:
-                        _saving || (_month.year == 2000 && _month.month == 1)
+                        _saving ||
+                            !catalogReady ||
+                            (_month.year == 2000 && _month.month == 1)
                         ? null
                         : _copyPrevious,
                     icon: const Icon(Icons.copy_all_outlined),
@@ -555,7 +714,23 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     'Ngân sách theo danh mục',
                     style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                   ),
-                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _saving || !catalogReady
+                          ? null
+                          : () async {
+                              await createCategory(context, 'expense');
+                            },
+                      icon: const Icon(Icons.add_circle_outline),
+                      label: const Text('Tạo danh mục cá nhân'),
+                    ),
+                  ),
+                  if (!catalogReady)
+                    const Text(
+                      'Đang chờ đồng bộ danh mục.',
+                      style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    ),
                   const Text(
                     'Số đã chi tự động tính từ giao dịch trong tháng.',
                     style: TextStyle(color: AppColors.muted, fontSize: 12),
@@ -615,6 +790,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                       onDetails: () => _showExpenses(
                         category,
                         transactionsSnapshot.data!.docs,
+                        limits[category.key],
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -873,7 +1049,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -907,7 +1083,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     ],
                   ),
                 ),
-                if (BudgetPlanning.keys.contains(category.key))
+                if (CategoryCatalog.isBudgetKey(category.key))
                   IconButton(
                     tooltip: limit == null ? 'Đặt ngân sách' : 'Sửa ngân sách',
                     onPressed: _saving
@@ -923,7 +1099,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
               ],
             ),
             if (limit != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               LinearProgressIndicator(
                 value: ratio.clamp(0.0, 1.0).toDouble(),
                 minHeight: 8,
@@ -949,7 +1125,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 ],
               ),
               if (insights != null && insights.remaining > 0) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 4),
                 Text(
                   'Còn ${_money(insights.remaining)}',
                   style: const TextStyle(fontWeight: FontWeight.w600),
@@ -997,7 +1173,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 ),
               ],
             ],
-            if (!BudgetPlanning.keys.contains(category.key))
+            if (!CategoryCatalog.isBudgetKey(category.key))
               const Text(
                 'Danh mục ngoài bộ danh mục ngân sách hiện tại.',
                 style: TextStyle(color: AppColors.muted, fontSize: 12),
@@ -1007,6 +1183,9 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
                   onPressed: onDetails,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                   icon: const Icon(Icons.receipt_long_outlined),
                   label: const Text('Xem khoản chi'),
                 ),

@@ -1,3 +1,5 @@
+import '../widgets/category_scope.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -657,7 +659,8 @@ class WalletScreen extends StatelessWidget {
           child: Icon(income ? Icons.south_west : Icons.north_east),
         ),
         title: Text(
-          data['category'] as String? ?? 'Khác',
+          CategoryScope.of(context)
+              .label(data['category'] as String? ?? 'Khác'),
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
         subtitle: Column(

@@ -52,6 +52,7 @@ class MonthlyExportReport {
     required String? walletId,
     required Map<String, String> walletNames,
     required List<QueryDocumentSnapshot<Map<String, dynamic>>> documents,
+    String Function(String)? categoryLabel,
   }) {
     final rows = <ReportTransaction>[];
     var income = 0;
@@ -87,7 +88,9 @@ class MonthlyExportReport {
           date: date,
           walletName: walletNames[id] ?? 'Ví đã xóa',
           type: kind as String,
-          category: category.isEmpty ? 'Khác' : category,
+          category:
+              categoryLabel?.call(category) ??
+              (category.isEmpty ? 'Khác' : category),
           amount: amount,
           note: note,
         ),

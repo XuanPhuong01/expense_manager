@@ -1,3 +1,5 @@
+import '../models/category_model.dart';
+
 /// Tinh goi y ngan sach tu du lieu da co, khong ghi Firestore.
 /// Gia tri goi y chi mang tinh tham khao.
 class BudgetInsights {
@@ -133,7 +135,13 @@ class BudgetOverview {
       return 'Gấp $value lần';
     }
     // Không làm tròn 99,9% lên 100% khi chưa dùng hết.
-    return '${spent < limit ? (spent * 100 ~/ limit) : (spent / limit * 100).round()}%';
+    var tenths = (spent / limit * 1000).round();
+    if (spent < limit && tenths >= 1000) {
+      tenths = 999;
+    }
+    return tenths % 10 == 0
+        ? '${tenths ~/ 10}%'
+        : '${tenths ~/ 10},${tenths % 10}%';
   }
 }
 
@@ -205,7 +213,7 @@ class BudgetPlanning {
     Set<String> existing,
   ) => {
     for (final entry in previous.entries)
-      if (keys.contains(entry.key) &&
+      if (CategoryCatalog.isBudgetKey(entry.key) &&
           !existing.contains(entry.key) &&
           entry.value >= 1000 &&
           entry.value <= 999999999999)

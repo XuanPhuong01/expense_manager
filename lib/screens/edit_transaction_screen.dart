@@ -1,3 +1,5 @@
+import 'category_management_screen.dart';
+import '../widgets/category_scope.dart';
 import '../theme/app_theme.dart';
 
 import 'package:flutter/material.dart';
@@ -28,21 +30,6 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
   late String _type;
   late String _category;
   bool _saving = false;
-
-  static const _expenseCategories = [
-    'Ăn uống',
-    'Di chuyển',
-    'Mua sắm',
-    'Học tập',
-    'Sức khỏe',
-    'Khác',
-  ];
-  static const _incomeCategories = [
-    'Lương',
-    'Thưởng',
-    'Được tặng',
-    'Thu nhập khác',
-  ];
 
   @override
   void initState() {
@@ -96,11 +83,8 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final choices = _type == 'expense' ? _expenseCategories : _incomeCategories;
-    // Giữ danh mục cũ nếu giao dịch đã tạo bằng bản app khác.
-    final categories = choices.contains(_category)
-        ? choices
-        : <String>[_category, ...choices];
+    final catalog = CategoryScope.of(context);
+    final categories = catalog.choices(_type, selected: _category);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -168,7 +152,7 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
                   ),
                   const SizedBox(height: 16),
                   DropdownButtonFormField<String>(
-                    key: ValueKey(_type),
+                    key: ValueKey((_type, _category)),
                     initialValue: _category,
                     isExpanded: true,
                     decoration: const InputDecoration(
@@ -179,13 +163,31 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
                         .map(
                           (category) => DropdownMenuItem(
                             value: category,
-                            child: Text(category),
+                            child: Text(
+                              catalog.label(category),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         )
                         .toList(),
                     onChanged: _saving
                         ? null
                         : (value) => setState(() => _category = value!),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: _saving || !CategoryScope.available(context)
+                          ? null
+                          : () async {
+                              final id = await createCategory(context, _type);
+                              if (mounted && id != null) {
+                                setState(() => _category = id);
+                              }
+                            },
+                      icon: const Icon(Icons.add),
+                      label: const Text('Tạo danh mục mới'),
+                    ),
                   ),
                   const SizedBox(height: 16),
                   TextFormField(

@@ -1,3 +1,5 @@
+import '../widgets/category_scope.dart';
+
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -767,6 +769,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     required QuerySnapshot<Map<String, dynamic>> transactions,
   }) {
     final synced =
+        CategoryScope.available(context) &&
         !transactions.metadata.isFromCache &&
         !transactions.metadata.hasPendingWrites;
     return Column(
@@ -842,6 +845,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     QuerySnapshot<Map<String, dynamic>> transactions,
   ) async {
     if (_isExporting ||
+        !CategoryScope.available(context) ||
         transactions.metadata.isFromCache ||
         transactions.metadata.hasPendingWrites) {
       return;
@@ -857,6 +861,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         walletId: chosenWalletId,
         walletNames: walletNames,
         documents: transactions.docs,
+        categoryLabel: CategoryScope.of(context).label,
       );
       if (asPdf) {
         await ReportExportService.sharePdf(report);
@@ -1223,7 +1228,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                selected?.key ?? 'Tổng chi',
+                                selected == null
+                                    ? 'Tổng chi'
+                                    : CategoryScope.of(context)
+                                          .label(selected.key),
                                 maxLines: 2,
                                 textAlign: TextAlign.center,
                                 overflow: TextOverflow.ellipsis,
@@ -1272,10 +1280,19 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                     radius: 19,
                     backgroundColor: colors[i].withValues(alpha: .13),
                     foregroundColor: colors[i],
-                    child: Icon(_categoryIcon(entries[i].key), size: 20),
+                    child: Icon(
+                      CategoryScope.of(context).find(entries[i].key) == null
+                          ? _categoryIcon(entries[i].key)
+                          : categoryIcon(
+                              CategoryScope.of(context)
+                                  .find(entries[i].key)!
+                                  .icon,
+                            ),
+                      size: 20,
+                    ),
                   ),
                   title: Text(
-                    entries[i].key,
+                    CategoryScope.of(context).label(entries[i].key),
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
                       fontSize: 14,
@@ -1311,7 +1328,9 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                       ..sort((a, b) => b.createdAt!.compareTo(a.createdAt!));
                 _showTransactionSheet(
                   context,
-                  selected?.key ?? 'Các khoản chi',
+                  selected == null
+                      ? 'Các khoản chi'
+                      : CategoryScope.of(context).label(selected.key),
                   '${matches.length} khoản chi · ${_money(selected?.value ?? report.expense)}',
                   matches,
                   walletNames,
@@ -1645,7 +1664,11 @@ List<MoneyTransaction> transactionsForBucket(
   }).toList()..sort((a, b) => b.createdAt!.compareTo(a.createdAt!));
 }
 
-Widget _transactionDetail(MoneyTransaction t, Map<String, String> walletNames) {
+Widget _transactionDetail(
+  BuildContext context,
+  MoneyTransaction t,
+  Map<String, String> walletNames,
+) {
   final date = t.createdAt?.toLocal();
   final dateText = date == null
       ? 'Chưa có ngày'
@@ -1671,7 +1694,7 @@ Widget _transactionDetail(MoneyTransaction t, Map<String, String> walletNames) {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                t.category.trim().isEmpty ? 'Khác' : t.category,
+                CategoryScope.of(context).label(t.category),
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               Text(
@@ -1737,8 +1760,8 @@ void _showTransactionSheet(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 itemCount: items.length,
                 separatorBuilder: (_, _) => const Divider(),
-                itemBuilder: (_, i) =>
-                    _transactionDetail(items[i], walletNames),
+                itemBuilder: (context, i) =>
+                    _transactionDetail(context, items[i], walletNames),
               ),
             ),
             Padding(

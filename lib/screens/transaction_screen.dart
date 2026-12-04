@@ -1,3 +1,5 @@
+import 'category_management_screen.dart';
+import '../widgets/category_scope.dart';
 import '../theme/app_theme.dart';
 
 import 'package:flutter/material.dart';
@@ -85,9 +87,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
         _fromReceipt = true;
         _receiptMerchant = result.merchant;
         _type = 'expense';
-        _category = receiptCategories.contains(result.category)
-            ? result.category
-            : 'Khác';
+        _category = result.category.isNotEmpty ? result.category : 'Khác';
         _amountController.text = formatReceiptMoney(result.amount);
         _receiptDate = result.receiptDate;
         final currentNote = _noteController.text.trim();
@@ -150,7 +150,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
             const SizedBox(height: 8),
             Text('Ví: ${_walletName ?? 'Chưa chọn'}'),
             const SizedBox(height: 8),
-            Text('Danh mục: $_category'),
+            Text('Danh mục: ${CategoryScope.of(context).label(_category)}'),
             const SizedBox(height: 8),
             Text('Ghi chú: $_noteForSave'),
             const SizedBox(height: 16),
@@ -360,9 +360,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
         .doc(user.uid)
         .collection('wallets');
 
-    final categories = _type == 'expense'
-        ? ['Ăn uống', 'Di chuyển', 'Mua sắm', 'Học tập', 'Sức khỏe', 'Khác']
-        : ['Lương', 'Thưởng', 'Được tặng', 'Thu nhập khác'];
+    final catalog = CategoryScope.of(context);
+    final categories = catalog.choices(_type, selected: _category);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -525,6 +524,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
 
                     // Chọn danh mục
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       key: ValueKey('$_type-$_category'),
                       initialValue: _category,
                       decoration: const InputDecoration(
@@ -534,7 +534,10 @@ class _TransactionScreenState extends State<TransactionScreen> {
                       items: categories.map((category) {
                         return DropdownMenuItem<String>(
                           value: category,
-                          child: Text(category),
+                          child: Text(
+                            catalog.label(category),
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         );
                       }).toList(),
                       onChanged: (value) {
@@ -546,6 +549,22 @@ class _TransactionScreenState extends State<TransactionScreen> {
 
                     const SizedBox(height: 20),
 
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed:
+                            !CategoryScope.available(context) || _isSaving
+                            ? null
+                            : () async {
+                                final id = await createCategory(context, _type);
+                                if (mounted && id != null) {
+                                  setState(() => _category = id);
+                                }
+                              },
+                        icon: const Icon(Icons.add),
+                        label: const Text('Tạo danh mục mới'),
+                      ),
+                    ),
                     if (_receiptDate != null) ...[
                       ListTile(
                         contentPadding: EdgeInsets.zero,

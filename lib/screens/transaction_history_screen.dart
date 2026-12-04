@@ -1,3 +1,5 @@
+import '../widgets/category_scope.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -108,6 +110,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
     if (user == null) {
       return const Scaffold(body: Center(child: Text('Vui lòng đăng nhập')));
     }
+    final catalog = CategoryScope.of(context);
     final stream = _historyStream ??= FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
@@ -171,7 +174,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                   if (needle.isEmpty) return true;
                   final amount = (data['amount'] as num?)?.toInt() ?? 0;
                   final text =
-                      '${data['category'] ?? ''} ${data['note'] ?? ''} $amount ${_money(amount)} ${_date(data['createdAt'])}';
+                      '${catalog.label(data['category'] as String? ?? '')} ${data['note'] ?? ''} $amount ${_money(amount)} ${_date(data['createdAt'])}';
                   return ReceiptDetailsParser.normalize(text).contains(needle);
                 }).toList();
                 if (docs.isEmpty) {
@@ -234,7 +237,9 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        (data['category'] as String?) ?? 'Khác',
+                                        catalog.label(
+                                          data['category'] as String? ?? 'Khác',
+                                        ),
                                         style: const TextStyle(
                                           fontWeight: FontWeight.w700,
                                         ),
