@@ -98,6 +98,43 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _resetPassword() async {
+    if (_isLoading || _isRegistering) return;
+    final email = _emailController.text.trim();
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nhập email hợp lệ ở ô Email trước.')),
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => _isLoading = true);
+    const sent =
+        'Nếu email đã đăng ký, hãy kiểm tra hộp thư và thư rác để đặt lại mật khẩu.';
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text(sent)));
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      final message = e.code == 'user-not-found'
+          ? sent
+          : _getErrorMessage(e.code);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Chưa gửi được yêu cầu. Vui lòng thử lại.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
   void _toggleMode() {
     if (_isLoading) return;
 
@@ -215,13 +252,22 @@ class _LoginScreenState extends State<LoginScreen> {
                           return 'Vui lòng nhập mật khẩu';
                         }
 
-                        if (value.length < 8) {
+                        if (_isRegistering && value.length < 8) {
                           return 'Mật khẩu cần ít nhất 8 ký tự';
                         }
 
                         return null;
                       },
                     ),
+
+                    if (!_isRegistering)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: _isLoading ? null : _resetPassword,
+                          child: const Text('Quên mật khẩu?'),
+                        ),
+                      ),
 
                     if (_isRegistering) ...[
                       const SizedBox(height: 20),

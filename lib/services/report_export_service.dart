@@ -17,6 +17,8 @@ class ReportTransaction {
     required this.category,
     required this.amount,
     required this.note,
+    this.walletId,
+    this.categoryId,
   });
 
   final DateTime date;
@@ -25,6 +27,8 @@ class ReportTransaction {
   final String category;
   final int amount;
   final String note;
+  final String? walletId;
+  final String? categoryId;
 
   bool get isIncome => type == 'income';
   int get signedAmount => isIncome ? amount : -amount;
@@ -86,6 +90,8 @@ class MonthlyExportReport {
       rows.add(
         ReportTransaction(
           date: date,
+          walletId: id,
+          categoryId: category,
           walletName: walletNames[id] ?? 'Ví đã xóa',
           type: kind as String,
           category:
@@ -114,6 +120,39 @@ class MonthlyExportReport {
   }
 }
 
+class ReportGroup {
+  ReportGroup(this.label);
+  final String label;
+  int income = 0;
+  int expense = 0;
+  int count = 0;
+  int get difference => income - expense;
+}
+
+/// Aggregate exactly the rows already selected by the monthly report.
+List<ReportGroup> summarizeReport(
+  List<ReportTransaction> rows, {
+  required bool byWallet,
+}) {
+  final groups = <String, ReportGroup>{};
+  for (final row in rows) {
+    final label = byWallet ? row.walletName : row.category;
+    final id = byWallet ? row.walletId : row.categoryId;
+    final key = id == null ? 'label:$label' : 'id:$id';
+    final group = groups.putIfAbsent(key, () => ReportGroup(label));
+    if (row.isIncome) {
+      group.income += row.amount;
+    } else {
+      group.expense += row.amount;
+    }
+    group.count++;
+  }
+  return groups.values.toList()..sort((a, b) {
+    final compare = (b.income + b.expense).compareTo(a.income + a.expense);
+    return compare != 0 ? compare : a.label.compareTo(b.label);
+  });
+}
+
 class ReportExportService {
   const ReportExportService._();
 
@@ -140,7 +179,7 @@ class ReportExportService {
 
   /// File is created in temporary app storage and exposed using Android Share.
   /// The user selects a target app/location to retain the generated report.
-  static Future<void> shareExcel(MonthlyExportReport report) async {
+  static Excel buildExcel(MonthlyExportReport report) {
     final excel = Excel.createExcel();
     excel.rename('Sheet1', 'Giao dich');
     final sheet = excel['Giao dich'];
@@ -198,6 +237,83 @@ class ReportExportService {
         backgroundColorHex: ExcelColor.fromHexString('DDE7FF'),
       );
     }
+    final moneyStyle = CellStyle(
+      numberFormat: CustomNumericNumFormat(formatCode: '#,##0'),
+    );
+    for (var row = 2; row <= 4; row++) {
+      sheet
+              .cell(CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: row))
+              .cellStyle =
+          moneyStyle;
+    }
+    for (var row = 8; row < 8 + report.rows.length; row++) {
+      sheet
+              .cell(CellIndex.indexByColumnRow(columnIndex: 4, rowIndex: row))
+              .cellStyle =
+          moneyStyle;
+    }
+    for (final byWallet in [false, true]) {
+      final summary = excel[byWallet ? 'Theo vi' : 'Theo danh muc'];
+      summary.appendRow([
+        TextCellValue(byWallet ? 'TỔNG HỢP THEO VÍ' : 'TỔNG HỢP THEO DANH MỤC'),
+      ]);
+      summary.appendRow([
+        TextCellValue('Tháng ${_two(report.month.month)}/${report.month.year}'),
+        TextCellValue(report.walletLabel),
+      ]);
+      summary.appendRow([
+        TextCellValue(byWallet ? 'Ví' : 'Danh mục'),
+        TextCellValue('Thu (VND)'),
+        TextCellValue('Chi (VND)'),
+        TextCellValue('Chênh lệch (VND)'),
+        TextCellValue('Số giao dịch'),
+      ]);
+      final groups = summarizeReport(report.rows, byWallet: byWallet);
+      for (final group in groups) {
+        summary.appendRow([
+          TextCellValue(group.label),
+          IntCellValue(group.income),
+          IntCellValue(group.expense),
+          IntCellValue(group.difference),
+          IntCellValue(group.count),
+        ]);
+      }
+      summary.appendRow([
+        TextCellValue('TỔNG'),
+        IntCellValue(report.totalIncome),
+        IntCellValue(report.totalExpense),
+        IntCellValue(report.difference),
+        IntCellValue(report.rows.length),
+      ]);
+      summary.setColumnWidth(0, 30);
+      for (var column = 1; column <= 4; column++) {
+        summary.setColumnWidth(column, 23);
+      }
+      for (final cell in summary.row(2)) {
+        cell?.cellStyle = CellStyle(
+          bold: true,
+          backgroundColorHex: ExcelColor.fromHexString('DDE7FF'),
+        );
+      }
+      for (var row = 3; row <= groups.length + 3; row++) {
+        for (var column = 1; column <= 3; column++) {
+          summary
+                  .cell(
+                    CellIndex.indexByColumnRow(
+                      columnIndex: column,
+                      rowIndex: row,
+                    ),
+                  )
+                  .cellStyle =
+              moneyStyle;
+        }
+      }
+    }
+    return excel;
+  }
+
+  static Future<void> shareExcel(MonthlyExportReport report) async {
+    final excel = buildExcel(report);
     final bytes = excel.encode();
     if (bytes == null) throw StateError('Không thể tạo file Excel.');
     final dir = await getTemporaryDirectory();
@@ -295,6 +411,39 @@ class ReportExportService {
               cellPadding: const pw.EdgeInsets.all(5),
               border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.3),
             ),
+          if (rows.isNotEmpty) ...[
+            pw.SizedBox(height: 16),
+            pw.Text(
+              'Tổng hợp theo danh mục',
+              style: pw.TextStyle(font: bold, fontSize: 12),
+            ),
+            pw.SizedBox(height: 6),
+            pw.TableHelper.fromTextArray(
+              headers: const [
+                'Danh mục',
+                'Thu',
+                'Chi',
+                'Chênh lệch',
+                'Số giao dịch',
+              ],
+              data: summarizeReport(rows, byWallet: false)
+                  .map(
+                    (g) => <String>[
+                      g.label,
+                      _money(g.income),
+                      _money(g.expense),
+                      _money(g.difference),
+                      '${g.count}',
+                    ],
+                  )
+                  .toList(),
+              headerStyle: pw.TextStyle(font: bold, fontSize: 9),
+              cellStyle: const pw.TextStyle(fontSize: 9),
+              headerDecoration: const pw.BoxDecoration(color: PdfColors.blue50),
+              cellPadding: const pw.EdgeInsets.all(5),
+              border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.3),
+            ),
+          ],
           pw.SizedBox(height: 14),
           pw.Text(
             'Lưu ý: Số dư ban đầu của ví không được tính là thu nhập.',

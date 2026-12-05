@@ -1,3 +1,4 @@
+import '../widgets/draft_exit_guard.dart';
 import 'category_management_screen.dart';
 import '../widgets/category_scope.dart';
 import '../theme/app_theme.dart';
@@ -86,138 +87,153 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
     final catalog = CategoryScope.of(context);
     final categories = catalog.choices(_type, selected: _category);
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('Sửa giao dịch')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Card(
-          color: Colors.white,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Loại giao dịch',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 12),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(
-                        value: 'expense',
-                        label: Text('Khoản chi'),
-                        icon: Icon(Icons.arrow_upward),
-                      ),
-                      ButtonSegment(
-                        value: 'income',
-                        label: Text('Khoản thu'),
-                        icon: Icon(Icons.arrow_downward),
-                      ),
-                    ],
-                    selected: {_type},
-                    onSelectionChanged: _saving
-                        ? null
-                        : (value) => setState(() {
-                            _type = value.first;
-                            _category = _type == 'expense'
-                                ? 'Ăn uống'
-                                : 'Lương';
-                          }),
-                  ),
-                  const SizedBox(height: 20),
-                  TextFormField(
-                    controller: _amountController,
-                    enabled: !_saving,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [ReceiptMoneyFormatter()],
-                    decoration: const InputDecoration(
-                      labelText: 'Số tiền (VND)',
-                      prefixIcon: Icon(Icons.payments_outlined),
+    final original = widget.initialData;
+    final dirty =
+        _type != (original['type'] == 'income' ? 'income' : 'expense') ||
+        _category !=
+            ((original['category'] as String?) ??
+                (_type == 'expense' ? 'Khác' : 'Thu nhập khác')) ||
+        _amountController.text !=
+            formatReceiptMoney(((original['amount'] as num?) ?? 0).toInt()) ||
+        _noteController.text != ((original['note'] as String?) ?? '');
+    return DraftExitGuard(
+      dirty: dirty,
+      busy: _saving,
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(title: const Text('Sửa giao dịch')),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Card(
+            color: Colors.white,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Loại giao dịch',
+                      style: TextStyle(fontWeight: FontWeight.bold),
                     ),
-                    validator: (value) {
-                      final amount = int.tryParse(
-                        (value ?? '').replaceAll('.', ''),
-                      );
-                      if (amount == null ||
-                          amount <= 0 ||
-                          amount > 999999999999) {
-                        return 'Hãy nhập số tiền hợp lệ';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    key: ValueKey((_type, _category)),
-                    initialValue: _category,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Danh mục',
-                      prefixIcon: Icon(Icons.category_outlined),
-                    ),
-                    items: categories
-                        .map(
-                          (category) => DropdownMenuItem(
-                            value: category,
-                            child: Text(
-                              catalog.label(category),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: _saving
-                        ? null
-                        : (value) => setState(() => _category = value!),
-                  ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: _saving || !CategoryScope.available(context)
+                    const SizedBox(height: 12),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'expense',
+                          label: Text('Khoản chi'),
+                          icon: Icon(Icons.arrow_upward),
+                        ),
+                        ButtonSegment(
+                          value: 'income',
+                          label: Text('Khoản thu'),
+                          icon: Icon(Icons.arrow_downward),
+                        ),
+                      ],
+                      selected: {_type},
+                      onSelectionChanged: _saving
                           ? null
-                          : () async {
-                              final id = await createCategory(context, _type);
-                              if (mounted && id != null) {
-                                setState(() => _category = id);
-                              }
-                            },
-                      icon: const Icon(Icons.add),
-                      label: const Text('Tạo danh mục mới'),
+                          : (value) => setState(() {
+                              _type = value.first;
+                              _category = _type == 'expense'
+                                  ? 'Ăn uống'
+                                  : 'Lương';
+                            }),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _noteController,
-                    enabled: !_saving,
-                    maxLength: 200,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Ghi chú',
-                      prefixIcon: Icon(Icons.notes_outlined),
+                    const SizedBox(height: 20),
+                    TextFormField(
+                      controller: _amountController,
+                      onChanged: (_) => setState(() {}),
+                      enabled: !_saving,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [ReceiptMoneyFormatter()],
+                      decoration: const InputDecoration(
+                        labelText: 'Số tiền (VND)',
+                        prefixIcon: Icon(Icons.payments_outlined),
+                      ),
+                      validator: (value) {
+                        final amount = int.tryParse(
+                          (value ?? '').replaceAll('.', ''),
+                        );
+                        if (amount == null ||
+                            amount <= 0 ||
+                            amount > 999999999999) {
+                          return 'Hãy nhập số tiền hợp lệ';
+                        }
+                        return null;
+                      },
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Giữ nguyên ví và ngày tạo giao dịch. Khi sửa số tiền, '
-                    'ứng dụng tự tính lại số dư ví.',
-                  ),
-                  const SizedBox(height: 18),
-                  FilledButton.icon(
-                    onPressed: _saving ? null : _save,
-                    icon: _saving
-                        ? const SizedBox(
-                            height: 16,
-                            width: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey((_type, _category)),
+                      initialValue: _category,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Danh mục',
+                        prefixIcon: Icon(Icons.category_outlined),
+                      ),
+                      items: categories
+                          .map(
+                            (category) => DropdownMenuItem(
+                              value: category,
+                              child: Text(
+                                catalog.label(category),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                           )
-                        : const Icon(Icons.save_outlined),
-                    label: const Text('Lưu thay đổi'),
-                  ),
-                ],
+                          .toList(),
+                      onChanged: _saving
+                          ? null
+                          : (value) => setState(() => _category = value!),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: _saving || !CategoryScope.available(context)
+                            ? null
+                            : () async {
+                                final id = await createCategory(context, _type);
+                                if (mounted && id != null) {
+                                  setState(() => _category = id);
+                                }
+                              },
+                        icon: const Icon(Icons.add),
+                        label: const Text('Tạo danh mục mới'),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: _noteController,
+                      onChanged: (_) => setState(() {}),
+                      enabled: !_saving,
+                      maxLength: 200,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        labelText: 'Ghi chú',
+                        prefixIcon: Icon(Icons.notes_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Giữ nguyên ví và ngày tạo giao dịch. Khi sửa số tiền, '
+                      'ứng dụng tự tính lại số dư ví.',
+                    ),
+                    const SizedBox(height: 18),
+                    FilledButton.icon(
+                      onPressed: _saving ? null : _save,
+                      icon: _saving
+                          ? const SizedBox(
+                              height: 16,
+                              width: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.save_outlined),
+                      label: const Text('Lưu thay đổi'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

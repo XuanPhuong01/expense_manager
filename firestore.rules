@@ -45,7 +45,7 @@ service cloud.firestore {
       return data.name is string
         && data.name.size() > 0
         && data.name.size() <= 40
-        && data.type in ['cash', 'bank'];
+        && data.type in ['cash', 'bank', 'savings', 'ewallet'];
     }
 
     function transactionPath(userId, transactionId) {

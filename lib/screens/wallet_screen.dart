@@ -1,9 +1,11 @@
+import '../utils/wallet_overview.dart';
+import 'edit_transaction_screen.dart';
+import 'receipt_scan_screen.dart' show ReceiptMoneyFormatter;
 import '../widgets/category_scope.dart';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/budget_service.dart';
 import '../utils/budget_insights.dart';
@@ -12,18 +14,40 @@ import 'transaction_screen.dart';
 import 'budget_screen.dart';
 import 'statistics_screen.dart';
 import 'transaction_history_screen.dart';
+import 'category_management_screen.dart';
 
 // ==========================================
 // MAN HINH QUAN LY VI TIEN
 // ==========================================
 
-class WalletScreen extends StatelessWidget {
+class WalletScreen extends StatefulWidget {
   const WalletScreen({super.key, this.onNavigate});
 
   final ValueChanged<int>? onNavigate;
+  @override
+  State<WalletScreen> createState() => _WalletScreenState();
+}
+
+class _WalletScreenState extends State<WalletScreen> {
+  bool _hideAmounts = false;
+  String? _streamUid;
+  String? _streamMonth;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _walletsStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _monthlyStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _budgetsStream;
+
+  IconData _walletIcon(String type) => switch (type) {
+    'bank' => Icons.account_balance_outlined,
+    'savings' => Icons.savings_outlined,
+    'ewallet' => Icons.phone_android_outlined,
+    _ => Icons.wallet_outlined,
+  };
 
   // Dinh dang so tien: 500000 -> 500.000
   String _formatMoney(int amount) {
+    if (_hideAmounts) {
+      return '••••';
+    }
     return amount.toString().replaceAllMapped(
       RegExp(r'(\d)(?=(\d{3})+$)'),
       (match) => '${match[1]}.',
@@ -138,10 +162,47 @@ class WalletScreen extends StatelessWidget {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month);
     final end = DateTime(now.year, now.month + 1);
+    final monthKey = BudgetService.monthKey(now);
+    if (_streamUid != user.uid || _streamMonth != monthKey) {
+      _streamUid = user.uid;
+      _streamMonth = monthKey;
+      _walletsStream = ref
+          .collection('wallets')
+          .snapshots(includeMetadataChanges: true);
+      _monthlyStream = ref
+          .collection('transactions')
+          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('createdAt', isLessThan: Timestamp.fromDate(end))
+          .snapshots(includeMetadataChanges: true);
+      _budgetsStream = ref
+          .collection('budgets')
+          .where('month', isEqualTo: monthKey)
+          .snapshots(includeMetadataChanges: true);
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('Tổng quan'),
         actions: [
+          IconButton(
+            tooltip: _hideAmounts
+                ? 'Hiện số tiền trên Trang chủ'
+                : 'Ẩn số tiền trên Trang chủ',
+            icon: Icon(
+              _hideAmounts
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+            ),
+            onPressed: () => setState(() => _hideAmounts = !_hideAmounts),
+          ),
+          IconButton(
+            tooltip: 'Quản lý danh mục',
+            icon: const Icon(Icons.category_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const CategoryManagementScreen(),
+              ),
+            ),
+          ),
           IconButton(
             tooltip: 'Đăng xuất',
             icon: const Icon(Icons.logout),
@@ -183,14 +244,27 @@ class WalletScreen extends StatelessWidget {
         ],
       ),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: ref.collection('wallets').snapshots(),
+        stream: _walletsStream,
         builder: (context, walletSnapshot) {
-          final wallets = walletSnapshot.data?.docs;
-          final balance = wallets?.fold<int>(
-            0,
-            (runningTotal, doc) =>
-                runningTotal + ((doc.data()['balance'] as num?)?.toInt() ?? 0),
+          final wallets =
+              walletSnapshot.connectionState == ConnectionState.waiting
+              ? null
+              : walletSnapshot.data?.docs;
+          final totals = WalletOverview.totals(
+            (wallets ?? []).map(
+              (doc) => (
+                type: doc.data()['type'] as String? ?? 'cash',
+                balance: (doc.data()['balance'] as num?)?.toInt() ?? 0,
+              ),
+            ),
           );
+          final balance = wallets == null ? null : totals.total;
+          final hasSavings =
+              wallets?.any((doc) => doc.data()['type'] == 'savings') ?? false;
+          final walletNames = <String, String>{
+            for (final doc in wallets ?? [])
+              doc.id: doc.data()['name'] as String? ?? 'Ví',
+          };
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
@@ -233,9 +307,26 @@ class WalletScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      'Bao gồm số dư ban đầu của ví',
+                      'Tổng số dư ghi nhận, gồm cả tiền tiết kiệm.',
                       style: TextStyle(color: Color(0xFFDCE4FF), fontSize: 12),
                     ),
+                    if (hasSavings && !walletSnapshot.hasError) ...[
+                      const Divider(color: Colors.white38),
+                      Text(
+                        'Ví thường: ${_formatMoney(totals.everyday)} đ',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      Text(
+                        'Ví tiết kiệm: ${_formatMoney(totals.savings)} đ',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                    ],
+                    if (walletSnapshot.data?.metadata.isFromCache == true ||
+                        walletSnapshot.data?.metadata.hasPendingWrites == true)
+                      const Text(
+                        'Số dư chưa được máy chủ xác nhận.',
+                        style: TextStyle(color: Colors.white, fontSize: 12),
+                      ),
                   ],
                 ),
               ),
@@ -244,7 +335,11 @@ class WalletScreen extends StatelessWidget {
                 children: [
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: () => _openTransaction(context),
+                      onPressed:
+                          wallets?.isNotEmpty == true &&
+                              !walletSnapshot.hasError
+                          ? () => _openTransaction(context)
+                          : null,
                       icon: const Icon(Icons.add),
                       label: const Text('Giao dịch'),
                     ),
@@ -252,7 +347,11 @@ class WalletScreen extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => _openTransaction(context, scan: true),
+                      onPressed:
+                          wallets?.isNotEmpty == true &&
+                              !walletSnapshot.hasError
+                          ? () => _openTransaction(context, scan: true)
+                          : null,
                       icon: const Icon(Icons.document_scanner_outlined),
                       label: const Text('Quét hóa đơn'),
                     ),
@@ -296,14 +395,7 @@ class WalletScreen extends StatelessWidget {
                 ],
               const SizedBox(height: 14),
               StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                stream: ref
-                    .collection('transactions')
-                    .where(
-                      'createdAt',
-                      isGreaterThanOrEqualTo: Timestamp.fromDate(start),
-                    )
-                    .where('createdAt', isLessThan: Timestamp.fromDate(end))
-                    .snapshots(),
+                stream: _monthlyStream,
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
                     return const Card(
@@ -313,7 +405,10 @@ class WalletScreen extends StatelessWidget {
                       ),
                     );
                   }
-                  if (!snapshot.hasData) return const LinearProgressIndicator();
+                  if (!snapshot.hasData ||
+                      snapshot.connectionState == ConnectionState.waiting) {
+                    return const LinearProgressIndicator();
+                  }
                   final docs = snapshot.data!.docs.toList();
                   var income = 0;
                   var expense = 0;
@@ -420,18 +515,14 @@ class WalletScreen extends StatelessWidget {
                         ],
                       ),
                       StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                        stream: ref
-                            .collection('budgets')
-                            .where(
-                              'month',
-                              isEqualTo: BudgetService.monthKey(now),
-                            )
-                            .snapshots(),
+                        stream: _budgetsStream,
                         builder: (context, budgetSnapshot) {
                           if (budgetSnapshot.hasError) {
                             return const Text('Không thể tải ngân sách.');
                           }
-                          if (!budgetSnapshot.hasData) {
+                          if (!budgetSnapshot.hasData ||
+                              budgetSnapshot.connectionState ==
+                                  ConnectionState.waiting) {
                             return const LinearProgressIndicator();
                           }
                           const labels = {
@@ -484,7 +575,7 @@ class WalletScreen extends StatelessWidget {
                                     ),
                                     const SizedBox(height: 8),
                                     Text(
-                                      '${used > total ? 'Vượt tổng' : 'Còn theo tổng hạn mức'} ${_formatMoney((total - used).abs())} đ',
+                                      '${used > total ? 'Vượt tổng' : 'Còn ở các mục đã lập ngân sách'} ${_formatMoney((total - used).abs())} đ',
                                       style: TextStyle(
                                         color: used > total
                                             ? AppColors.expense
@@ -530,7 +621,7 @@ class WalletScreen extends StatelessWidget {
                         children: [
                           const Expanded(
                             child: Text(
-                              'Giao dịch gần đây',
+                              'Giao dịch gần đây trong tháng',
                               style: TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.w700,
@@ -552,7 +643,7 @@ class WalletScreen extends StatelessWidget {
                         )
                       else
                         for (final doc in docs.take(3)) ...[
-                          _recentCard(context, doc.data()),
+                          _recentCard(context, doc.id, doc.data(), walletNames),
                           const SizedBox(height: 8),
                         ],
                     ],
@@ -567,7 +658,7 @@ class WalletScreen extends StatelessWidget {
   }
 
   void _navigate(BuildContext context, int index) {
-    final callback = onNavigate;
+    final callback = widget.onNavigate;
     if (callback != null) {
       callback(index);
       return;
@@ -620,39 +711,53 @@ class WalletScreen extends StatelessWidget {
     final balance = (data['balance'] as num?)?.toInt() ?? 0;
     return Card(
       child: ListTile(
-        onTap: () => _editWallet(context, doc.reference, name, type),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => TransactionHistoryScreen(initialWalletId: doc.id),
+          ),
+        ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         leading: CircleAvatar(
           backgroundColor: AppColors.primarySoft,
           foregroundColor: AppColors.primary,
-          child: Icon(
-            type == 'bank'
-                ? Icons.account_balance_outlined
-                : Icons.wallet_outlined,
-          ),
+          child: Icon(_walletIcon(type)),
         ),
         title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
         subtitle: Text(
-          '${type == 'bank' ? 'Ngân hàng' : 'Tiền mặt'}\n${_formatMoney(balance)} đ',
+          '${WalletOverview.label(type)}\n${_formatMoney(balance)} đ',
           style: const TextStyle(
             color: AppColors.ink,
             fontWeight: FontWeight.w500,
           ),
         ),
-        trailing: const Icon(Icons.edit_outlined, color: AppColors.muted),
+        trailing: IconButton(
+          tooltip: 'Sửa thông tin ví',
+          icon: const Icon(Icons.edit_outlined, color: AppColors.muted),
+          onPressed: () => _editWallet(context, doc.reference, name, type),
+        ),
         isThreeLine: true,
       ),
     );
   }
 
-  Widget _recentCard(BuildContext context, Map<String, dynamic> data) {
+  Widget _recentCard(
+    BuildContext context,
+    String id,
+    Map<String, dynamic> data,
+    Map<String, String> walletNames,
+  ) {
     final income = data['type'] == 'income';
     final tone = income ? AppColors.income : AppColors.expense;
     final amount = (data['amount'] as num?)?.toInt() ?? 0;
     final note = data['note'] as String? ?? '';
     return Card(
       child: ListTile(
-        onTap: () => _navigate(context, 1),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<bool>(
+            builder: (_) =>
+                EditTransactionScreen(transactionId: id, initialData: data),
+          ),
+        ),
         leading: CircleAvatar(
           backgroundColor: tone.withValues(alpha: 0.1),
           foregroundColor: tone,
@@ -670,11 +775,19 @@ class WalletScreen extends StatelessWidget {
               '${income ? '+' : '−'}${_formatMoney(amount)} đ',
               style: TextStyle(color: tone, fontWeight: FontWeight.w700),
             ),
+            Text(
+              walletNames[data['walletId']] ?? 'Ví chưa tải',
+              style: const TextStyle(color: AppColors.muted, fontSize: 12),
+            ),
             if (note.isNotEmpty)
-              Text(note, maxLines: 1, overflow: TextOverflow.ellipsis),
+              Text(
+                _hideAmounts ? 'Có ghi chú' : note,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
           ],
         ),
-        isThreeLine: note.isNotEmpty,
+        isThreeLine: true,
       ),
     );
   }
@@ -710,7 +823,7 @@ class _CreateWalletDialogState extends State<_CreateWalletDialog> {
   void _save() {
     if (!_formKey.currentState!.validate()) return;
 
-    final balance = int.parse(_balanceController.text);
+    final balance = int.parse(_balanceController.text.replaceAll('.', ''));
 
     Navigator.of(context).pop({
       'name': _nameController.text.trim(),
@@ -757,6 +870,8 @@ class _CreateWalletDialogState extends State<_CreateWalletDialog> {
                 items: const [
                   DropdownMenuItem(value: 'cash', child: Text('Tiền mặt')),
                   DropdownMenuItem(value: 'bank', child: Text('Ngân hàng')),
+                  DropdownMenuItem(value: 'savings', child: Text('Tiết kiệm')),
+                  DropdownMenuItem(value: 'ewallet', child: Text('Ví điện tử')),
                 ],
                 onChanged: (value) {
                   if (value != null) {
@@ -769,16 +884,24 @@ class _CreateWalletDialogState extends State<_CreateWalletDialog> {
 
               const SizedBox(height: 16),
 
+              if (_type == 'savings')
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Chỉ nhập số tiền tiết kiệm chưa được ghi ở ví khác để tránh tính trùng.',
+                    style: TextStyle(color: AppColors.muted),
+                  ),
+                ),
               // So du ban dau
               TextFormField(
                 controller: _balanceController,
                 keyboardType: TextInputType.number,
-                inputFormatters: [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(12),
-                ],
+                inputFormatters: [ReceiptMoneyFormatter()],
                 decoration: const InputDecoration(
                   labelText: 'Số dư ban đầu (VND)',
+                  helperText:
+                      'Số tiền thực tế đang có, không phải khoản thu mới.',
+                  helperMaxLines: 2,
                   prefixIcon: Icon(Icons.payments_outlined),
                 ),
                 validator: (value) {
@@ -786,7 +909,7 @@ class _CreateWalletDialogState extends State<_CreateWalletDialog> {
                     return 'Vui lòng nhập số dư';
                   }
 
-                  if (int.tryParse(value) == null) {
+                  if (int.tryParse(value.replaceAll('.', '')) == null) {
                     return 'Số tiền không hợp lệ';
                   }
 
@@ -836,7 +959,9 @@ class _EditWalletDialogState extends State<_EditWalletDialog> {
     // Hien thi thong tin vi cu
     _nameController = TextEditingController(text: widget.name);
 
-    _type = widget.type;
+    _type = WalletOverview.labels.containsKey(widget.type)
+        ? widget.type
+        : 'cash';
   }
 
   @override
@@ -890,6 +1015,8 @@ class _EditWalletDialogState extends State<_EditWalletDialog> {
                 items: const [
                   DropdownMenuItem(value: 'cash', child: Text('Tiền mặt')),
                   DropdownMenuItem(value: 'bank', child: Text('Ngân hàng')),
+                  DropdownMenuItem(value: 'savings', child: Text('Tiết kiệm')),
+                  DropdownMenuItem(value: 'ewallet', child: Text('Ví điện tử')),
                 ],
                 onChanged: (value) {
                   if (value != null) {
