@@ -205,6 +205,9 @@ class _TransactionScreenState extends State<TransactionScreen> {
         throw StateError('Số dư chưa được xác nhận từ máy chủ.');
       }
       final walletData = wallet.data();
+      if (walletData?['archived'] == true) {
+        throw StateError('Ví đã lưu trữ. Hãy chọn ví khác hoặc khôi phục ví.');
+      }
       final balance = walletData?['balance'];
       if (balance is! num) {
         throw StateError('Không đọc được số dư ví.');
@@ -762,12 +765,14 @@ class _TransactionScreenState extends State<TransactionScreen> {
                             return const LinearProgressIndicator();
                           }
 
-                          final docs = snapshot.data!.docs;
+                          final docs = snapshot.data!.docs
+                              .where((doc) => doc.data()['archived'] != true)
+                              .toList();
 
                           if (docs.isEmpty) {
                             _walletReady = false;
                             return const Text(
-                              'Bạn cần tạo ví trước khi thêm giao dịch.',
+                              'Không có ví đang sử dụng. Hãy tạo hoặc khôi phục ví.',
                             );
                           }
 

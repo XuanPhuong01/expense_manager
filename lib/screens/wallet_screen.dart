@@ -16,6 +16,7 @@ import 'budget_screen.dart';
 import 'statistics_screen.dart';
 import 'transaction_history_screen.dart';
 import 'category_management_screen.dart';
+import 'wallet_management_screen.dart';
 
 // ==========================================
 // MAN HINH QUAN LY VI TIEN
@@ -239,23 +240,26 @@ class _WalletScreenState extends State<WalletScreen> {
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: _walletsStream,
         builder: (context, walletSnapshot) {
-          final wallets =
+          final allWallets =
               walletSnapshot.connectionState == ConnectionState.waiting
               ? null
               : walletSnapshot.data?.docs;
+          final wallets = allWallets
+              ?.where((doc) => doc.data()['archived'] != true)
+              .toList();
           final totals = WalletOverview.totals(
-            (wallets ?? []).map(
+            (allWallets ?? []).map(
               (doc) => (
                 type: doc.data()['type'] as String? ?? 'cash',
                 balance: (doc.data()['balance'] as num?)?.toInt() ?? 0,
               ),
             ),
           );
-          final balance = wallets == null ? null : totals.total;
+          final balance = allWallets == null ? null : totals.total;
           final hasSavings =
               wallets?.any((doc) => doc.data()['type'] == 'savings') ?? false;
           final walletNames = <String, String>{
-            for (final doc in wallets ?? [])
+            for (final doc in allWallets ?? [])
               doc.id: doc.data()['name'] as String? ?? 'Ví',
           };
           final walletSection = Column(
@@ -291,7 +295,9 @@ class _WalletScreenState extends State<WalletScreen> {
                 const Card(
                   child: Padding(
                     padding: EdgeInsets.all(16),
-                    child: Text('Chưa có ví. Nhấn Thêm ví để bắt đầu.'),
+                    child: Text(
+                      'Chưa có ví đang sử dụng. Mở Quản lý ví để bắt đầu.',
+                    ),
                   ),
                 )
               else
@@ -406,9 +412,9 @@ class _WalletScreenState extends State<WalletScreen> {
                   ),
                   Expanded(
                     child: TextButton.icon(
-                      onPressed: () => _addWallet(context),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Thêm ví'),
+                      onPressed: () => _openWalletManagement(context),
+                      icon: const Icon(Icons.account_balance_wallet_outlined),
+                      label: const Text('Quản lý ví'),
                     ),
                   ),
                 ],
@@ -735,6 +741,21 @@ class _WalletScreenState extends State<WalletScreen> {
     ],
   );
 
+  Future<void> _openWalletManagement(
+    BuildContext context, {
+    String? walletId,
+  }) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => WalletManagementScreen(
+          initialWalletId: walletId,
+          onCreate: _addWallet,
+          onEdit: _editWallet,
+        ),
+      ),
+    );
+  }
+
   Widget _walletCard(
     BuildContext context,
     QueryDocumentSnapshot<Map<String, dynamic>> doc,
@@ -765,9 +786,9 @@ class _WalletScreenState extends State<WalletScreen> {
           ),
         ),
         trailing: IconButton(
-          tooltip: 'Sửa thông tin ví',
-          icon: const Icon(Icons.edit_outlined, color: AppColors.muted),
-          onPressed: () => _editWallet(context, doc.reference, name, type),
+          tooltip: 'Quản lý ví',
+          icon: const Icon(Icons.more_vert, color: AppColors.muted),
+          onPressed: () => _openWalletManagement(context, walletId: doc.id),
         ),
       ),
     );

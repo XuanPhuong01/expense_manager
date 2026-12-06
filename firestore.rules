@@ -56,6 +56,75 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(userId)/wallets/$(walletId);
     }
 
+    // Wallet operations are a separate immutable ledger, not income/expense.
+    function operationPath(userId, operationId) {
+      return /databases/$(database)/documents/users/$(userId)/walletOperations/$(operationId);
+    }
+
+    function activeWallet(data) {
+      return data.get('archived', false) == false;
+    }
+
+    function ordinaryWalletChange(userId, walletId) {
+      let before = get(walletPath(userId, walletId)).data;
+      let after = getAfter(walletPath(userId, walletId)).data;
+      return activeWallet(before) && activeWallet(after)
+        && before.get('lastOperationId', '') == after.get('lastOperationId', '');
+    }
+
+    function validWalletId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[^/]+$');
+    }
+
+    function operationWalletChanged(userId, id, operationId, oldBalance, newBalance) {
+      let before = get(walletPath(userId, id)).data;
+      let after = getAfter(walletPath(userId, id)).data;
+      return activeWallet(before) && activeWallet(after)
+        && before.balance == oldBalance && after.balance == newBalance
+        && after.lastOperationId == operationId
+        && before.get('lastOperationId', '') != operationId
+        && after.updatedAt == request.time
+        && after.diff(before).affectedKeys().hasOnly(['balance', 'lastOperationId', 'updatedAt']);
+    }
+
+    function validOperation(userId, operationId, d) {
+      return d.keys().hasAll(['kind','fromId','toId','walletIds','amount','beforeFrom','afterFrom','beforeTo','afterTo','note','createdAt'])
+        && d.keys().hasOnly(['kind','fromId','toId','walletIds','amount','beforeFrom','afterFrom','beforeTo','afterTo','note','createdAt'])
+        && validWalletId(d.fromId)
+        && d.amount is int && d.beforeFrom is int && d.afterFrom is int
+        && d.beforeTo is int && d.afterTo is int
+        && d.note is string && d.note.size() <= 200 && d.createdAt == request.time
+        && (
+          (d.kind == 'transfer' && validWalletId(d.toId) && d.fromId != d.toId
+            && d.walletIds == [d.fromId,d.toId]
+            && d.amount > 0 && d.amount <= 999999999999
+            && d.beforeFrom >= d.amount && d.afterFrom == d.beforeFrom - d.amount
+            && d.afterTo == d.beforeTo + d.amount && d.afterTo <= 999999999999
+            && operationWalletChanged(userId, d.toId, operationId, d.beforeTo, d.afterTo))
+          ||
+          (d.kind == 'adjustment' && d.toId == '' && d.walletIds == [d.fromId]
+            && d.beforeTo == 0 && d.afterTo == 0
+            && d.afterFrom >= 0 && d.afterFrom <= 999999999999
+            && d.amount != 0 && d.amount == d.afterFrom - d.beforeFrom
+            && d.note.size() > 0)
+        )
+        && operationWalletChanged(userId, d.fromId, operationId, d.beforeFrom, d.afterFrom);
+    }
+
+    function linkedWalletOperation(userId, walletId, operationId, newBalance) {
+      let p = operationPath(userId, operationId);
+      let d = getAfter(p).data;
+      return !exists(p) && existsAfter(p)
+        && ((d.fromId == walletId && d.afterFrom == newBalance)
+          || (d.kind == 'transfer' && d.toId == walletId && d.afterTo == newBalance));
+    }
+
+    match /users/{userId}/walletOperations/{operationId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && validOperation(userId, operationId, request.resource.data);
+      allow update, delete: if false;
+    }
+
     function signedAmount(data) {
       return data.type == 'expense' ? -data.amount : data.amount;
     }
@@ -89,6 +158,7 @@ service cloud.firestore {
 
     function walletCorrectForEditedTransaction(userId, transactionId, oldData, newData) {
       return oldData.walletId == newData.walletId
+        && ordinaryWalletChange(userId, oldData.walletId)
         && exists(walletPath(userId, oldData.walletId))
         && getAfter(walletPath(userId, oldData.walletId)).data.lastTransactionId == transactionId
         && getAfter(walletPath(userId, oldData.walletId)).data.updatedAt == request.time
@@ -98,7 +168,8 @@ service cloud.firestore {
     }
 
     function walletCorrectForDeletedTransaction(userId, transactionId, oldData) {
-      return exists(walletPath(userId, oldData.walletId))
+      return ordinaryWalletChange(userId, oldData.walletId)
+        && exists(walletPath(userId, oldData.walletId))
         && getAfter(walletPath(userId, oldData.walletId)).data.lastTransactionId == transactionId
         && getAfter(walletPath(userId, oldData.walletId)).data.updatedAt == request.time
         && getAfter(walletPath(userId, oldData.walletId)).data.balance ==
@@ -138,6 +209,7 @@ service cloud.firestore {
             request.resource.data.diff(resource.data)
               .affectedKeys()
               .hasOnly(['balance', 'updatedAt', 'lastTransactionId'])
+            && activeWallet(resource.data) && activeWallet(request.resource.data)
             && request.resource.data.lastTransactionId is string
             && request.resource.data.updatedAt == request.time
             && request.resource.data.balance is int
@@ -175,6 +247,23 @@ service cloud.firestore {
               )
             )
           )
+          ||
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'updatedAt'])
+            && request.resource.data.archived is bool
+            && request.resource.data.archived != resource.data.get('archived', false)
+            && resource.data.balance == 0
+            && request.resource.data.updatedAt == request.time
+          )
+          ||
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'updatedAt', 'lastOperationId'])
+            && activeWallet(resource.data) && activeWallet(request.resource.data)
+            && request.resource.data.balance is int
+            && request.resource.data.updatedAt == request.time
+            && validWalletId(request.resource.data.lastOperationId)
+            && linkedWalletOperation(userId, walletId, request.resource.data.lastOperationId, request.resource.data.balance)
+          )
         );
 
       allow delete: if false;
@@ -186,6 +275,7 @@ service cloud.firestore {
 
       allow create: if isOwner(userId)
         && validTransaction(request.resource.data)
+        && ordinaryWalletChange(userId, request.resource.data.walletId)
         && validCategoryReference(userId, request.resource.data.category, request.resource.data.type)
         && exists(walletPath(
           userId, request.resource.data.walletId

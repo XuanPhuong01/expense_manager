@@ -75,7 +75,11 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Không thể sửa giao dịch: $error')),
+        SnackBar(
+          content: Text(
+            'Không thể sửa giao dịch: $error. Nếu ví đã lưu trữ, hãy khôi phục ví trước.',
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _saving = false);

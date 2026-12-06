@@ -321,11 +321,18 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
               if (doc.data()['balance'] is num)
                 doc.id: (doc.data()['balance'] as num).toInt(),
           };
+          final archivedIds = <String>{
+            for (final doc
+                in walletSnapshot.data?.docs ??
+                    <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+              if (doc.data()['archived'] == true) doc.id,
+          };
           final walletNames = <String, String>{
             for (final doc
                 in walletSnapshot.data?.docs ??
                     <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-              doc.id: doc.data()['name'] as String? ?? 'Ví',
+              doc.id:
+                  '${doc.data()['name'] ?? 'Ví'}${archivedIds.contains(doc.id) ? ' (lưu trữ)' : ''}',
           };
           return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: stream,
@@ -736,6 +743,14 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                                             enabled: !busy,
                                             tooltip: 'Tùy chọn giao dịch',
                                             onSelected: (value) {
+                                              if (archivedIds.contains(
+                                                data['walletId'],
+                                              )) {
+                                                _notify(
+                                                  'Ví đã lưu trữ. Hãy khôi phục ví trước khi sửa, xóa hoặc ghi giao dịch tương tự.',
+                                                );
+                                                return;
+                                              }
                                               if (value == 'similar') {
                                                 _newEntry(template: data);
                                               } else if (value == 'edit') {
