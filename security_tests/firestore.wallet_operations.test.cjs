@@ -113,5 +113,37 @@ test('Wallet V3 operations: atomicity, ownership, archive and ledger integrity',
       await assertSucceeds(makeTx('after-adjust','source','expense',50,800).commit());
       assert.equal(await balance('source'),800);
     });
+    await t.test('reverse transfer preserves both wallets and original record', async()=>{
+      await assertSucceeds(setDoc(w('reverseA'),walletData(1000)));
+      await assertSucceeds(setDoc(w('reverseB'),walletData(0)));
+      await assertSucceeds(batchOp('forwardA',transfer('reverseA','reverseB',300,1000,0)).commit());
+      const count=(await getDocs(collection(db,'users/alice/transactions'))).size;
+      await assertSucceeds(batchOp('undo_forwardA',{...transfer('reverseB','reverseA',300,300,700),note:'Hoàn tác bản ghi forwardA'}).commit());
+      assert.equal(await balance('reverseA'),1000); assert.equal(await balance('reverseB'),0);
+      assert.equal((await getDoc(op('forwardA'))).data().amount,300);
+      assert.equal((await getDoc(op('undo_forwardA'))).data().fromId,'reverseB');
+      assert.equal((await getDocs(collection(db,'users/alice/transactions'))).size,count);
+    });
+    await t.test('same reversal document cannot be overwritten or replayed',async()=>{
+      await assertFails(updateDoc(op('undo_forwardA'),{note:'changed'}));
+      await assertFails(batchOp('undo_forwardA',transfer('reverseA','reverseB',100,1000,0)).commit());
+      assert.equal(await balance('reverseA'),1000); assert.equal(await balance('reverseB'),0);
+    });
+    await t.test('reverse adjustment restores balance without deleting original',async()=>{
+      await assertSucceeds(batchOp('forwardAdjustment',adjust('reverseB',0,200)).commit());
+      const count=(await getDocs(collection(db,'users/alice/transactions'))).size;
+      await assertSucceeds(batchOp('undo_forwardAdjustment',{...adjust('reverseB',200,0),note:'Hoàn tác bản ghi forwardAdjustment'}).commit());
+      assert.equal(await balance('reverseB'),0);
+      assert.equal((await getDoc(op('forwardAdjustment'))).data().amount,200);
+      assert.equal((await getDoc(op('undo_forwardAdjustment'))).data().amount,-200);
+      assert.equal((await getDocs(collection(db,'users/alice/transactions'))).size,count);
+    });
+    await t.test('partial or stale reverse transfer is rejected',async()=>{
+      await assertSucceeds(batchOp('forwardB',transfer('reverseA','reverseB',300,1000,0)).commit());
+      await assertFails(batchOp('undo_forwardB',transfer('reverseB','reverseA',300,300,700),{skipTo:true}).commit());
+      await assertSucceeds(makeTx('later-expense','reverseB','expense',50,250).commit());
+      await assertFails(batchOp('undo_forwardB',transfer('reverseB','reverseA',300,300,700)).commit());
+      assert.equal(await balance('reverseA'),700); assert.equal(await balance('reverseB'),250);
+    });
   } finally { await env.cleanup(); }
 });

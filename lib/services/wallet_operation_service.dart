@@ -135,6 +135,120 @@ class WalletOperationService {
     });
   }
 
+  /// Reverses a recent operation by creating a separate immutable record.
+  /// All checks and writes occur in a single transaction. Existing rules
+  /// validate the reverse transfer/adjustment just like any other operation.
+  Future<void> reverse({
+    required String operationId,
+    required String expectedUid,
+  }) async {
+    final user = _user();
+    if (user.id != expectedUid) {
+      throw StateError('Tài khoản đã thay đổi. Vui lòng mở lại lịch sử.');
+    }
+    final operations = user.collection('walletOperations');
+    final original = operations.doc(operationId);
+    final reversal = operations.doc(
+      WalletOperationMath.reversalId(operationId),
+    );
+    await _db.runTransaction((tx) async {
+      final originalSnap = await tx.get(original);
+      final reversalSnap = await tx.get(reversal);
+      if (reversalSnap.exists) {
+        throw StateError('Thao tác này đã được hoàn tác.');
+      }
+      final data = originalSnap.data();
+      if (data == null) {
+        throw StateError('Không tìm thấy bản ghi gốc.');
+      }
+      final kind = data['kind'];
+      final fromId = data['fromId'] as String;
+      final from = user.collection('wallets').doc(fromId);
+      final fromSnap = await tx.get(from);
+      final fromBalance = _activeBalance(fromSnap);
+      WalletOperationMath.requireLatest(
+        originalId: operationId,
+        latestId: fromSnap.data()?['lastOperationId'] as String?,
+        current: fromBalance,
+        expected: data['afterFrom'] as int,
+        archived: fromSnap.data()?['archived'] == true,
+      );
+      final note = 'Hoàn tác bản ghi $operationId';
+      if (kind == 'transfer') {
+        final toId = data['toId'] as String;
+        final to = user.collection('wallets').doc(toId);
+        final toSnap = await tx.get(to);
+        final toBalance = _activeBalance(toSnap);
+        WalletOperationMath.requireLatest(
+          originalId: operationId,
+          latestId: toSnap.data()?['lastOperationId'] as String?,
+          current: toBalance,
+          expected: data['afterTo'] as int,
+          archived: toSnap.data()?['archived'] == true,
+        );
+        final amount = data['amount'] as int;
+        final result = WalletOperationMath.transfer(
+          source: toBalance,
+          destination: fromBalance,
+          amount: amount,
+        );
+        if (result.source != data['beforeTo'] ||
+            result.destination != data['beforeFrom']) {
+          throw StateError('Bản ghi không khớp số dư.');
+        }
+        tx.set(reversal, {
+          'kind': 'transfer',
+          'fromId': toId,
+          'toId': fromId,
+          'walletIds': [toId, fromId],
+          'amount': amount,
+          'beforeFrom': toBalance,
+          'afterFrom': result.source,
+          'beforeTo': fromBalance,
+          'afterTo': result.destination,
+          'note': note,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        tx.update(to, {
+          'balance': result.source,
+          'lastOperationId': reversal.id,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        tx.update(from, {
+          'balance': result.destination,
+          'lastOperationId': reversal.id,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else if (kind == 'adjustment') {
+        final actual = data['beforeFrom'] as int;
+        final delta = WalletOperationMath.adjustment(
+          current: fromBalance,
+          actual: actual,
+        );
+        tx.set(reversal, {
+          'kind': 'adjustment',
+          'fromId': fromId,
+          'toId': '',
+          'walletIds': [fromId],
+          'amount': delta,
+          'beforeFrom': fromBalance,
+          'afterFrom': actual,
+          'beforeTo': 0,
+          'afterTo': 0,
+          'note': note,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        tx.update(from, {
+          'balance': actual,
+          'lastOperationId': reversal.id,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        throw StateError('Loại bản ghi không được hỗ trợ.');
+      }
+    });
+  }
+
   Future<void> setArchived({
     required String walletId,
     required bool archived,

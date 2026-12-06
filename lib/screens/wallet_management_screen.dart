@@ -23,6 +23,14 @@ String _name(_WalletDoc doc) => doc.data()['name'] as String? ?? 'Ví';
 int _balance(_WalletDoc doc) => doc.data()['balance'] as int;
 bool _archived(_WalletDoc doc) => doc.data()['archived'] == true;
 String _money(int n) => '${formatReceiptMoney(n)} đ';
+String _signedMoney(int n) => '${n < 0 ? '−' : '+'}${_money(n.abs())}';
+Color _deltaColor(int n) => n < 0 ? AppColors.expense : AppColors.income;
+IconData _walletIcon(_WalletDoc doc) => switch (doc.data()['type']) {
+  'bank' => Icons.account_balance_outlined,
+  'savings' => Icons.savings_outlined,
+  'ewallet' => Icons.phone_android_outlined,
+  _ => Icons.wallet_outlined,
+};
 
 class WalletManagementScreen extends StatefulWidget {
   const WalletManagementScreen({
@@ -54,7 +62,9 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
   }
 
   Future<void> _run(Future<void> Function() action, String success) async {
-    if (_busy) return;
+    if (_busy) {
+      return;
+    }
     setState(() => _busy = true);
     try {
       await action();
@@ -63,7 +73,9 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
             .showSnackBar(SnackBar(content: Text(success)));
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) {
+        return;
+      }
       final message = e is StateError
           ? e.message.toString()
           : e is ArgumentError
@@ -72,7 +84,9 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -108,7 +122,9 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted) {
+      return;
+    }
     await _run(
       () => _service.setArchived(walletId: doc.id, archived: archive),
       archive ? 'Đã lưu trữ ví.' : 'Đã khôi phục ví.',
@@ -120,7 +136,9 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
     List<_WalletDoc> active,
     bool transfer,
   ) async {
-    if (_busy) return;
+    if (_busy) {
+      return;
+    }
     final targets = active.where((w) => w.id != doc.id).toList();
     if (transfer && targets.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -131,17 +149,19 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
     final request = await showDialog<_OperationInput>(
       context: context,
       builder: (_) =>
-          _OperationDialog(source: doc, targets: targets, transfer: transfer),
+          _OperationDialog(source: doc, wallets: active, transfer: transfer),
     );
-    if (request == null || !mounted) return;
+    if (request == null || !mounted) {
+      return;
+    }
     await _run(() async {
       if (transfer) {
         final target = request.target!;
         await _service.transfer(
-          fromId: doc.id,
+          fromId: request.source.id,
           toId: target.id,
           amount: request.amount,
-          expectedFrom: _balance(doc),
+          expectedFrom: _balance(request.source),
           expectedTo: _balance(target),
           note: request.note,
         );
@@ -164,12 +184,15 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
     );
   }
 
-  void _operationsHistory(_WalletDoc doc, List<_WalletDoc> all) {
+  void _operationsHistory(_WalletDoc? doc, List<_WalletDoc> all) {
     final names = {for (final w in all) w.id: _name(w)};
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            _OperationHistoryScreen(uid: _uid!, walletId: doc.id, names: names),
+        builder: (_) => _OperationHistoryScreen(
+          uid: _uid!,
+          walletId: doc?.id,
+          names: names,
+        ),
       ),
     );
   }
@@ -191,16 +214,7 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Quản lý ví'),
-          actions: [
-            IconButton(
-              tooltip: 'Thêm ví',
-              onPressed: _busy ? null : () => widget.onCreate(context),
-              icon: const Icon(Icons.add_circle_outline),
-            ),
-          ],
-        ),
+        appBar: AppBar(title: const Text('Quản lý ví')),
         body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: _stream,
           builder: (context, snapshot) {
@@ -229,25 +243,90 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
               0,
               (total, w) => total + _balance(w),
             );
+            final savings = active
+                .where((w) => w.data()['type'] == 'savings')
+                .fold<int>(0, (total, w) => total + _balance(w));
             return ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Tổng số dư ví đang dùng'),
-                        Text(
-                          _money(total),
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                        const Text(
-                          'Số dư ghi nhận trong ứng dụng, không kết nối ngân hàng.',
-                        ),
-                      ],
+                Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [AppColors.deepBlue, AppColors.primary],
                     ),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'TỔNG SỐ DƯ VÍ ĐANG DÙNG',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _money(total),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 26,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Divider(color: Colors.white38),
+                      Text(
+                        'Ví thường: ${_money(total - savings)}',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      Text(
+                        'Tiết kiệm: ${_money(savings)}',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Số dư ghi nhận, không kết nối ngân hàng.',
+                        style: TextStyle(color: Colors.white70),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: enabled && active.length >= 2
+                            ? () => _operation(active.first, active, true)
+                            : null,
+                        icon: const Icon(Icons.swap_horiz),
+                        label: const Text('Chuyển tiền'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: enabled
+                            ? () => widget.onCreate(context)
+                            : null,
+                        icon: const Icon(Icons.add),
+                        label: const Text('Thêm ví'),
+                      ),
+                    ),
+                  ],
+                ),
+                Card(
+                  child: ListTile(
+                    leading: const Icon(
+                      Icons.history,
+                      color: AppColors.primary,
+                    ),
+                    title: const Text('Lịch sử biến động ví'),
+                    subtitle: const Text('Tất cả chuyển tiền và điều chỉnh'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _busy ? null : () => _operationsHistory(null, all),
                   ),
                 ),
                 if (_busy) const LinearProgressIndicator(),
@@ -285,7 +364,7 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
                     child: Text(
                       _showArchived
                           ? 'Chưa có ví lưu trữ.'
-                          : 'Chưa có ví đang dùng. Nhấn nút + để tạo ví.',
+                          : 'Chưa có ví đang dùng. Nhấn Thêm ví để tạo ví.',
                     ),
                   ),
                 for (final doc in shown) ...[
@@ -293,11 +372,14 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
                     child: Column(
                       children: [
                         ListTile(
-                          leading: Icon(
-                            _archived(doc)
-                                ? Icons.archive_outlined
-                                : Icons.account_balance_wallet_outlined,
-                            color: AppColors.primary,
+                          leading: CircleAvatar(
+                            backgroundColor: AppColors.primarySoft,
+                            foregroundColor: AppColors.primary,
+                            child: Icon(
+                              _archived(doc)
+                                  ? Icons.archive_outlined
+                                  : _walletIcon(doc),
+                            ),
                           ),
                           title: Text(_name(doc)),
                           subtitle: Text(
@@ -325,9 +407,7 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
                           ),
                           ListTile(
                             leading: const Icon(Icons.history),
-                            title: const Text(
-                              'Lịch sử chuyển tiền / điều chỉnh',
-                            ),
+                            title: const Text('Lịch sử biến động ví'),
                             onTap: _busy
                                 ? null
                                 : () => _operationsHistory(doc, all),
@@ -415,20 +495,21 @@ class _WalletManagementScreenState extends State<WalletManagementScreen> {
 }
 
 class _OperationInput {
-  const _OperationInput(this.amount, this.note, this.target);
+  const _OperationInput(this.amount, this.note, this.source, this.target);
   final int amount;
   final String note;
+  final _WalletDoc source;
   final _WalletDoc? target;
 }
 
 class _OperationDialog extends StatefulWidget {
   const _OperationDialog({
     required this.source,
-    required this.targets,
+    required this.wallets,
     required this.transfer,
   });
   final _WalletDoc source;
-  final List<_WalletDoc> targets;
+  final List<_WalletDoc> wallets;
   final bool transfer;
   @override
   State<_OperationDialog> createState() => _OperationDialogState();
@@ -437,12 +518,15 @@ class _OperationDialog extends StatefulWidget {
 class _OperationDialogState extends State<_OperationDialog> {
   final _amount = TextEditingController();
   final _note = TextEditingController();
+  late _WalletDoc _source;
   _WalletDoc? _target;
   @override
   void initState() {
     super.initState();
-    if (widget.targets.length == 1 && widget.transfer) {
-      _target = widget.targets.first;
+    _source = widget.source;
+    final targets = widget.wallets.where((w) => w.id != _source.id).toList();
+    if (widget.transfer && targets.length == 1) {
+      _target = targets.first;
     }
   }
 
@@ -453,9 +537,17 @@ class _OperationDialogState extends State<_OperationDialog> {
     super.dispose();
   }
 
+  DropdownMenuItem<_WalletDoc> _item(_WalletDoc w) => DropdownMenuItem(
+    value: w,
+    child: Text(
+      '${_name(w)} · ${_money(_balance(w))}',
+      overflow: TextOverflow.ellipsis,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final old = _balance(widget.source);
+    final old = _balance(_source);
     final value = int.tryParse(_amount.text.replaceAll('.', ''));
     String? error;
     int? sourceAfter;
@@ -483,7 +575,9 @@ class _OperationDialogState extends State<_OperationDialog> {
     final valid =
         sourceAfter != null &&
         error == null &&
+        _note.text.trim().length <= 200 &&
         (widget.transfer || _note.text.trim().isNotEmpty);
+    final targets = widget.wallets.where((w) => w.id != _source.id).toList();
     return AlertDialog(
       scrollable: true,
       title: Text(widget.transfer ? 'Chuyển tiền nội bộ' : 'Điều chỉnh số dư'),
@@ -491,28 +585,61 @@ class _OperationDialogState extends State<_OperationDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('${_name(widget.source)}: ${_money(old)}'),
-          const SizedBox(height: 12),
           if (widget.transfer) ...[
             DropdownButtonFormField<_WalletDoc>(
+              key: ValueKey('source-${_source.id}'),
+              initialValue: _source,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Ví nguồn'),
+              items: widget.wallets.map(_item).toList(),
+              onChanged: (w) {
+                if (w == null) {
+                  return;
+                }
+                setState(() {
+                  _source = w;
+                  if (_target?.id == w.id) {
+                    _target = null;
+                  }
+                  final available = widget.wallets
+                      .where((x) => x.id != w.id)
+                      .toList();
+                  if (available.length == 1) {
+                    _target = available.first;
+                  }
+                });
+              },
+            ),
+            Align(
+              alignment: Alignment.center,
+              child: IconButton(
+                tooltip: 'Đổi chiều chuyển tiền',
+                onPressed: _target == null
+                    ? null
+                    : () => setState(() {
+                        final oldSource = _source;
+                        _source = _target!;
+                        _target = oldSource;
+                      }),
+                icon: const Icon(Icons.swap_vert, color: AppColors.primary),
+              ),
+            ),
+            DropdownButtonFormField<_WalletDoc>(
+              key: ValueKey('target-${_source.id}-${_target?.id}'),
               initialValue: _target,
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'Ví nhận'),
-              items: widget.targets
-                  .map(
-                    (w) => DropdownMenuItem(
-                      value: w,
-                      child: Text(
-                        '${_name(w)} · ${_money(_balance(w))}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) => setState(() => _target = v),
+              items: targets.map(_item).toList(),
+              onChanged: (w) => setState(() => _target = w),
             ),
-            const SizedBox(height: 12),
+          ] else ...[
+            Text(
+              _name(_source),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Text('Số dư đang ghi nhận: ${_money(old)}'),
           ],
+          const SizedBox(height: 12),
           TextField(
             controller: _amount,
             keyboardType: TextInputType.number,
@@ -522,6 +649,13 @@ class _OperationDialogState extends State<_OperationDialog> {
                   ? 'Số tiền chuyển (VND)'
                   : 'Số dư thực tế (VND)',
               errorText: error,
+              suffixIcon: _amount.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Xóa số tiền',
+                      onPressed: () => setState(_amount.clear),
+                      icon: const Icon(Icons.close),
+                    ),
             ),
             onChanged: (_) => setState(() {}),
           ),
@@ -532,10 +666,30 @@ class _OperationDialogState extends State<_OperationDialog> {
                 for (final n in [100000, 500000, 1000000])
                   ActionChip(
                     label: Text(_money(n)),
-                    onPressed: () =>
-                        setState(() => _amount.text = formatReceiptMoney(n)),
+                    onPressed: n > old
+                        ? null
+                        : () => setState(
+                            () => _amount.text = formatReceiptMoney(n),
+                          ),
                   ),
+                ActionChip(
+                  label: const Text('Toàn bộ'),
+                  onPressed: old <= 0
+                      ? null
+                      : () => setState(
+                          () => _amount.text = formatReceiptMoney(old),
+                        ),
+                ),
               ],
+            )
+          else
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () =>
+                    setState(() => _amount.text = formatReceiptMoney(old)),
+                child: const Text('Dùng số dư hiện tại'),
+              ),
             ),
           const SizedBox(height: 8),
           TextField(
@@ -548,16 +702,37 @@ class _OperationDialogState extends State<_OperationDialog> {
             ),
             onChanged: (_) => setState(() {}),
           ),
+          if (!widget.transfer)
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final reason in [
+                  'Đối chiếu số dư',
+                  'Nhập nhầm',
+                  'Kiểm đếm lại',
+                ])
+                  ActionChip(
+                    label: Text(reason),
+                    onPressed: () => setState(() => _note.text = reason),
+                  ),
+              ],
+            ),
           if (sourceAfter != null) ...[
             const Divider(),
             Text(
-              'Số dư dự kiến: ${_money(sourceAfter)}',
+              '${_name(_source)} sau thao tác: ${_money(sourceAfter)}',
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             if (targetAfter != null)
-              Text('Ví nhận dự kiến: ${_money(targetAfter)}'),
+              Text('${_name(_target!)} sau chuyển: ${_money(targetAfter)}'),
             if (!widget.transfer)
-              Text('Chênh lệch: ${_money(sourceAfter - old)}'),
+              Text(
+                'Chênh lệch: ${_signedMoney(sourceAfter - old)}',
+                style: TextStyle(
+                  color: _deltaColor(sourceAfter - old),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
           ],
           const SizedBox(height: 8),
           Text(
@@ -576,7 +751,7 @@ class _OperationDialogState extends State<_OperationDialog> {
           onPressed: value != null && valid
               ? () => Navigator.pop(
                   context,
-                  _OperationInput(value, _note.text.trim(), _target),
+                  _OperationInput(value, _note.text.trim(), _source, _target),
                 )
               : null,
           child: const Text('Xác nhận'),
@@ -593,7 +768,7 @@ class _OperationHistoryScreen extends StatefulWidget {
     required this.names,
   });
   final String uid;
-  final String walletId;
+  final String? walletId;
   final Map<String, String> names;
   @override
   State<_OperationHistoryScreen> createState() =>
@@ -601,85 +776,342 @@ class _OperationHistoryScreen extends StatefulWidget {
 }
 
 class _OperationHistoryScreenState extends State<_OperationHistoryScreen> {
-  late final _stream = FirebaseFirestore.instance
+  late final _user = FirebaseFirestore.instance
       .collection('users')
-      .doc(widget.uid)
-      .collection('walletOperations')
-      .where('walletIds', arrayContains: widget.walletId)
+      .doc(widget.uid);
+  late final _stream =
+      (widget.walletId == null
+              ? _user.collection('walletOperations')
+              : _user
+                    .collection('walletOperations')
+                    .where('walletIds', arrayContains: widget.walletId))
+          .snapshots(includeMetadataChanges: true);
+  late final _walletStream = _user
+      .collection('wallets')
       .snapshots(includeMetadataChanges: true);
+  final _service = WalletOperationService();
+  String _filter = 'all';
+  bool _busy = false;
   String _walletName(dynamic id) => widget.names[id] ?? 'Ví';
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Lịch sử điều chỉnh ví')),
-    body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: _stream,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return const Center(child: Text('Không thể tải lịch sử.'));
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final docs = snapshot.data!.docs.toList()
-          ..sort(
-            (a, b) =>
-                ((b.data()['createdAt'] as Timestamp?)
-                            ?.millisecondsSinceEpoch ??
-                        0)
-                    .compareTo(
-                      (a.data()['createdAt'] as Timestamp?)
-                              ?.millisecondsSinceEpoch ??
-                          0,
-                    ),
-          );
-        return ListView(
-          padding: const EdgeInsets.all(16),
+
+  bool _eligible(
+    String id,
+    Map<String, dynamic> data,
+    Map<String, _WalletDoc> wallets,
+  ) {
+    bool latest(dynamic walletId, dynamic expected) {
+      final w = wallets[walletId];
+      return w != null &&
+          !_archived(w) &&
+          w.data()['lastOperationId'] == id &&
+          w.data()['balance'] == expected;
+    }
+
+    if (id.isEmpty ||
+        id.length > 123 ||
+        id.startsWith('undo_') ||
+        !latest(data['fromId'], data['afterFrom'])) {
+      return false;
+    }
+    if (data['kind'] == 'transfer') {
+      return latest(data['toId'], data['afterTo']);
+    }
+    return data['kind'] == 'adjustment' && (data['beforeFrom'] as int) >= 0;
+  }
+
+  Future<void> _reverse(String id, Map<String, dynamic> data) async {
+    if (_busy) {
+      return;
+    }
+    final transfer = data['kind'] == 'transfer';
+    final from = _walletName(data['fromId']);
+    final to = _walletName(data['toId']);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          transfer ? 'Hoàn tác chuyển tiền?' : 'Hoàn tác điều chỉnh?',
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (transfer)
+              Text('$to → $from · ${_money(data['amount'] as int)}'),
+            const SizedBox(height: 8),
             Text(
-              _walletName(widget.walletId),
-              style: Theme.of(context).textTheme.titleLarge,
+              '$from: ${_money(data['afterFrom'] as int)} → ${_money(data['beforeFrom'] as int)}',
             ),
-            const Text(
-              'Chuyển tiền và điều chỉnh không tính vào báo cáo thu chi.',
-            ),
-            if (snapshot.data!.metadata.isFromCache ||
-                snapshot.data!.metadata.hasPendingWrites)
-              const Text('Dữ liệu chưa được máy chủ xác nhận.'),
-            if (docs.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(20),
-                child: Text('Chưa có chuyển tiền hoặc điều chỉnh số dư.'),
+            if (transfer)
+              Text(
+                '$to: ${_money(data['afterTo'] as int)} → ${_money(data['beforeTo'] as int)}',
               ),
-            for (final doc in docs) ...[
-              _historyCard(doc.data()),
-              const SizedBox(height: 8),
-            ],
+            const SizedBox(height: 12),
+            const Text(
+              'Ứng dụng tạo một bản ghi đối ứng, giữ nguyên lịch sử cũ. Chỉ thực hiện nếu số dư và bản ghi gần nhất vẫn khớp.',
+            ),
           ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hoàn tác'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _busy) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await _service.reverse(operationId: id, expectedUid: widget.uid);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã ghi nhận hoàn tác. Lịch sử gốc vẫn được giữ.'),
+          ),
         );
-      },
+      }
+    } catch (e) {
+      if (!mounted) {
+        return;
+      }
+      final message = e is StateError
+          ? e.message.toString()
+          : e is ArgumentError
+          ? e.message.toString()
+          : 'Chưa xác nhận được thao tác. Kiểm tra lịch sử trước khi thử lại.';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_busy,
+    child: Scaffold(
+      appBar: AppBar(title: const Text('Lịch sử biến động ví')),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: _stream,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('Không thể tải lịch sử.'));
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final docs = snapshot.data!.docs.toList()
+            ..sort(
+              (a, b) =>
+                  ((b.data()['createdAt'] as Timestamp?)
+                              ?.millisecondsSinceEpoch ??
+                          0)
+                      .compareTo(
+                        (a.data()['createdAt'] as Timestamp?)
+                                ?.millisecondsSinceEpoch ??
+                            0,
+                      ),
+            );
+          final ids = docs.map((d) => d.id).toSet();
+          final shown = docs
+              .where((d) => _filter == 'all' || d.data()['kind'] == _filter)
+              .toList();
+          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: _walletStream,
+            builder: (context, walletSnapshot) {
+              final wallets = <String, _WalletDoc>{
+                for (final w in walletSnapshot.data?.docs ?? <_WalletDoc>[])
+                  w.id: w,
+              };
+              final confirmed =
+                  !snapshot.data!.metadata.isFromCache &&
+                  !snapshot.data!.metadata.hasPendingWrites &&
+                  walletSnapshot.hasData &&
+                  !walletSnapshot.hasError &&
+                  !walletSnapshot.data!.metadata.isFromCache &&
+                  !walletSnapshot.data!.metadata.hasPendingWrites;
+              return ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Text(
+                    widget.walletId == null
+                        ? 'Tất cả ví'
+                        : _walletName(widget.walletId),
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const Text(
+                    'Chuyển tiền và điều chỉnh không tính vào báo cáo thu chi.',
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final item in const [
+                        ('all', 'Tất cả'),
+                        ('transfer', 'Chuyển tiền'),
+                        ('adjustment', 'Điều chỉnh'),
+                      ])
+                        ChoiceChip(
+                          label: Text(item.$2),
+                          selected: _filter == item.$1,
+                          onSelected: _busy
+                              ? null
+                              : (_) => setState(() => _filter = item.$1),
+                        ),
+                    ],
+                  ),
+                  if (_busy) const LinearProgressIndicator(),
+                  if (!confirmed)
+                    const Text(
+                      'Dữ liệu chưa được máy chủ xác nhận. Tạm khóa hoàn tác.',
+                    ),
+                  if (shown.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Text('Chưa có biến động phù hợp.'),
+                    ),
+                  for (final doc in shown) ...[
+                    _historyCard(
+                      doc.id,
+                      doc.data(),
+                      wallets,
+                      confirmed && !_busy,
+                      ids.contains('undo_${doc.id}'),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                ],
+              );
+            },
+          );
+        },
+      ),
     ),
   );
-  Widget _historyCard(Map<String, dynamic> data) {
+
+  Widget _historyCard(
+    String id,
+    Map<String, dynamic> data,
+    Map<String, _WalletDoc> wallets,
+    bool enabled,
+    bool reversed,
+  ) {
     final transfer = data['kind'] == 'transfer';
     final incoming = transfer && data['toId'] == widget.walletId;
-    final delta = transfer && !incoming
+    final global = widget.walletId == null;
+    final delta = transfer && !incoming && !global
         ? -(data['amount'] as int)
         : data['amount'] as int;
     final before = (incoming ? data['beforeTo'] : data['beforeFrom']) as int;
     final after = (incoming ? data['afterTo'] : data['afterFrom']) as int;
     final date = (data['createdAt'] as Timestamp?)?.toDate().toLocal();
     final note = data['note'] as String? ?? '';
+    final isReversal = id.startsWith('undo_');
+    final color = transfer && global ? AppColors.primary : _deltaColor(delta);
+    final eligible = !reversed && _eligible(id, data, wallets);
+    final title = transfer
+        ? '${_walletName(data['fromId'])} → ${_walletName(data['toId'])}'
+        : 'Điều chỉnh ${_walletName(data['fromId'])}';
     return Card(
-      child: ListTile(
-        isThreeLine: true,
-        leading: Icon(transfer ? Icons.swap_horiz : Icons.tune),
-        title: Text(
-          transfer
-              ? '${_walletName(data['fromId'])} → ${_walletName(data['toId'])}'
-              : 'Điều chỉnh số dư',
-        ),
-        subtitle: Text(
-          '${delta >= 0 ? '+' : '-'}${_money(delta.abs())}\n${_money(before)} → ${_money(after)}${date == null ? '' : '\n${date.day}/${date.month}/${date.year} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}'}${note.isEmpty ? '' : '\n$note'}',
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  backgroundColor: AppColors.primarySoft,
+                  foregroundColor: color,
+                  child: Icon(transfer ? Icons.swap_horiz : Icons.tune),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        transfer && global
+                            ? _money(delta)
+                            : _signedMoney(delta),
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (date != null)
+                        Text(
+                          '${date.day}/${date.month}/${date.year} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}',
+                          style: const TextStyle(color: AppColors.muted),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const Divider(),
+            if (transfer && global) ...[
+              Text(
+                '${_walletName(data['fromId'])}: ${_money(data['beforeFrom'] as int)} → ${_money(data['afterFrom'] as int)}',
+              ),
+              Text(
+                '${_walletName(data['toId'])}: ${_money(data['beforeTo'] as int)} → ${_money(data['afterTo'] as int)}',
+              ),
+            ] else ...[
+              Text('Số dư trước: ${_money(before)}'),
+              Text(
+                'Số dư sau: ${_money(after)}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ],
+            if (note.isNotEmpty && !isReversal)
+              Text(
+                'Ghi chú: $note',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+            if (isReversal)
+              const Text(
+                'Bản ghi hoàn tác',
+                style: TextStyle(color: AppColors.primary),
+              ),
+            if (reversed)
+              const Text(
+                'Đã hoàn tác',
+                style: TextStyle(color: AppColors.income),
+              ),
+            if (!isReversal && !reversed && eligible)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: enabled ? () => _reverse(id, data) : null,
+                  icon: const Icon(Icons.undo),
+                  label: const Text('Hoàn tác'),
+                ),
+              ),
+            if (!isReversal && !reversed && !eligible && enabled)
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  'Ví đã thay đổi; nếu nhập nhầm, hãy đối chiếu thủ công.',
+                  style: TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+              ),
+          ],
         ),
       ),
     );
