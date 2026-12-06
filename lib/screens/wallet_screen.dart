@@ -1,4 +1,5 @@
 import '../utils/wallet_overview.dart';
+import '../models/category_model.dart';
 import 'edit_transaction_screen.dart';
 import 'receipt_scan_screen.dart' show ReceiptMoneyFormatter;
 import '../widgets/category_scope.dart';
@@ -30,6 +31,7 @@ class WalletScreen extends StatefulWidget {
 
 class _WalletScreenState extends State<WalletScreen> {
   bool _hideAmounts = false;
+  bool _showAllWallets = false;
   String? _streamUid;
   String? _streamMonth;
   Stream<QuerySnapshot<Map<String, dynamic>>>? _walletsStream;
@@ -195,15 +197,6 @@ class _WalletScreenState extends State<WalletScreen> {
             onPressed: () => setState(() => _hideAmounts = !_hideAmounts),
           ),
           IconButton(
-            tooltip: 'Quản lý danh mục',
-            icon: const Icon(Icons.category_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const CategoryManagementScreen(),
-              ),
-            ),
-          ),
-          IconButton(
             tooltip: 'Đăng xuất',
             icon: const Icon(Icons.logout),
             onPressed: () async {
@@ -265,14 +258,53 @@ class _WalletScreenState extends State<WalletScreen> {
             for (final doc in wallets ?? [])
               doc.id: doc.data()['name'] as String? ?? 'Ví',
           };
+          final walletSection = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      wallets == null
+                          ? 'Ví của tôi'
+                          : 'Ví của tôi (${wallets.length})',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (wallets != null && wallets.length > 3)
+                    TextButton(
+                      onPressed: () =>
+                          setState(() => _showAllWallets = !_showAllWallets),
+                      child: Text(_showAllWallets ? 'Thu gọn' : 'Xem tất cả'),
+                    ),
+                ],
+              ),
+              if (walletSnapshot.hasError)
+                const Text('Không thể tải danh sách ví. Kiểm tra kết nối mạng.')
+              else if (wallets == null)
+                const LinearProgressIndicator()
+              else if (wallets.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text('Chưa có ví. Nhấn Thêm ví để bắt đầu.'),
+                  ),
+                )
+              else
+                for (final doc
+                    in (_showAllWallets ? wallets : wallets.take(3))) ...[
+                  _walletCard(context, doc),
+                  const SizedBox(height: 4),
+                ],
+            ],
+          );
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
-              const Text(
-                'Quản lý chi tiêu cá nhân',
-                style: TextStyle(color: AppColors.muted),
-              ),
-              const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
@@ -358,56 +390,55 @@ class _WalletScreenState extends State<WalletScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 4),
               Row(
                 children: [
-                  const Expanded(
-                    child: Text(
-                      'Ví của tôi',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const CategoryManagementScreen(),
+                        ),
                       ),
+                      icon: const Icon(Icons.category_outlined),
+                      label: const Text('Danh mục'),
                     ),
                   ),
-                  TextButton.icon(
-                    onPressed: () => _addWallet(context),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Thêm ví'),
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: () => _addWallet(context),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Thêm ví'),
+                    ),
                   ),
                 ],
               ),
-              if (walletSnapshot.hasError)
-                const Text('Không thể tải danh sách ví. Kiểm tra kết nối mạng.')
-              else if (wallets == null)
-                const LinearProgressIndicator()
-              else if (wallets.isEmpty)
-                const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(20),
-                    child: Text('Chưa có ví. Nhấn Thêm ví để bắt đầu.'),
-                  ),
-                )
-              else
-                for (final doc in wallets) ...[
-                  _walletCard(context, doc),
-                  const SizedBox(height: 10),
-                ],
-              const SizedBox(height: 14),
               StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                 stream: _monthlyStream,
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
-                    return const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Text('Không thể tải thu chi tháng này.'),
-                      ),
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Card(
+                          child: Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('Không thể tải thu chi tháng này.'),
+                          ),
+                        ),
+                        walletSection,
+                      ],
                     );
                   }
                   if (!snapshot.hasData ||
                       snapshot.connectionState == ConnectionState.waiting) {
-                    return const LinearProgressIndicator();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const LinearProgressIndicator(),
+                        walletSection,
+                      ],
+                    );
                   }
                   final docs = snapshot.data!.docs.toList();
                   var income = 0;
@@ -420,7 +451,9 @@ class _WalletScreenState extends State<WalletScreen> {
                       income += amount;
                     } else if (data['type'] == 'expense') {
                       expense += amount;
-                      final category = data['category'] as String? ?? 'Khác';
+                      final category = CategoryCatalog.budgetKey(
+                        data['category'] as String? ?? '',
+                      );
                       spending[category] = (spending[category] ?? 0) + amount;
                     }
                   }
@@ -525,14 +558,6 @@ class _WalletScreenState extends State<WalletScreen> {
                                   ConnectionState.waiting) {
                             return const LinearProgressIndicator();
                           }
-                          const labels = {
-                            'food': 'Ăn uống',
-                            'transport': 'Di chuyển',
-                            'shopping': 'Mua sắm',
-                            'education': 'Học tập',
-                            'health': 'Sức khỏe',
-                            'other': 'Khác',
-                          };
                           final limits = <String, int>{};
                           for (final doc in budgetSnapshot.data!.docs) {
                             final data = doc.data();
@@ -542,10 +567,14 @@ class _WalletScreenState extends State<WalletScreen> {
                               limits[key] = limit;
                             }
                           }
-                          final overview = BudgetOverview.calculate({
-                            for (final entry in limits.entries)
-                              labels[entry.key] ?? entry.key: entry.value,
-                          }, spending);
+                          final overview = BudgetOverview.calculate(
+                            limits,
+                            spending,
+                          );
+                          final attention = BudgetPlanning.limitAttentionCount(
+                            limits,
+                            spending,
+                          );
                           final total = overview.totalLimit;
                           final used = overview.usedWithLimit;
                           return Card(
@@ -590,13 +619,17 @@ class _WalletScreenState extends State<WalletScreen> {
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  if (overview.overCount > 0 ||
-                                      overview.atLimitCount > 0) ...[
+                                  if (attention > 0) ...[
                                     const SizedBox(height: 8),
                                     Text(
-                                      '${overview.overCount} mục vượt · ${overview.atLimitCount} mục hết hạn mức',
-                                      style: const TextStyle(
-                                        color: AppColors.expense,
+                                      '$attention danh mục cần chú ý · ${overview.overCount} vượt · ${overview.atLimitCount} hết · ${attention - overview.overCount - overview.atLimitCount} sắp hết',
+                                      style: TextStyle(
+                                        color:
+                                            overview.overCount +
+                                                    overview.atLimitCount >
+                                                0
+                                            ? AppColors.expense
+                                            : AppColors.warning,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
@@ -616,7 +649,8 @@ class _WalletScreenState extends State<WalletScreen> {
                           );
                         },
                       ),
-                      const SizedBox(height: 16),
+                      walletSection,
+                      const SizedBox(height: 8),
                       Row(
                         children: [
                           const Expanded(
@@ -716,7 +750,7 @@ class _WalletScreenState extends State<WalletScreen> {
             builder: (_) => TransactionHistoryScreen(initialWalletId: doc.id),
           ),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
         leading: CircleAvatar(
           backgroundColor: AppColors.primarySoft,
           foregroundColor: AppColors.primary,
@@ -724,7 +758,7 @@ class _WalletScreenState extends State<WalletScreen> {
         ),
         title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
         subtitle: Text(
-          '${WalletOverview.label(type)}\n${_formatMoney(balance)} đ',
+          '${WalletOverview.label(type)} · ${_formatMoney(balance)} đ',
           style: const TextStyle(
             color: AppColors.ink,
             fontWeight: FontWeight.w500,
@@ -735,7 +769,6 @@ class _WalletScreenState extends State<WalletScreen> {
           icon: const Icon(Icons.edit_outlined, color: AppColors.muted),
           onPressed: () => _editWallet(context, doc.reference, name, type),
         ),
-        isThreeLine: true,
       ),
     );
   }

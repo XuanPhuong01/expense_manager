@@ -9,6 +9,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../services/transaction_service.dart';
 import '../services/budget_service.dart';
+import '../utils/budget_insights.dart';
+import '../widgets/budget_daily_hint.dart';
 import '../models/category_model.dart';
 import '../utils/transaction_view_helpers.dart';
 import 'receipt_scan_screen.dart';
@@ -240,7 +242,10 @@ class _TransactionScreenState extends State<TransactionScreen> {
             for (final doc in month.docs) {
               final data = doc.data();
               if (data['type'] == 'expense' &&
-                  data['category'] == category &&
+                  CategoryCatalog.budgetKey(
+                        data['category'] as String? ?? '',
+                      ) ==
+                      key &&
                   data['amount'] is num) {
                 runningTotal += (data['amount'] as num).toInt();
               }
@@ -324,6 +329,15 @@ class _TransactionScreenState extends State<TransactionScreen> {
                               : AppColors.income,
                           fontWeight: FontWeight.w700,
                         ),
+                      ),
+                      BudgetDailyHint(
+                        insights: BudgetInsights.calculate(
+                          limit: budgetLimit,
+                          spent: impact.nextSpending!,
+                          month: now,
+                          today: now,
+                        ),
+                        label: 'Sau khi lưu, gợi ý chi thêm',
                       ),
                     ],
                   ],
@@ -829,7 +843,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
                         initialValue: _category,
                         decoration: const InputDecoration(
                           labelText: 'Danh mục',
-                          prefixIcon: Icon(Icons.category_outlined),
                         ),
                         items: categories.map((category) {
                           return DropdownMenuItem<String>(

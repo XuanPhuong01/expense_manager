@@ -1391,7 +1391,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
           ),
         ],
       ),
-      child: child,
+      child: Material(type: MaterialType.transparency, child: child),
     );
   }
 }

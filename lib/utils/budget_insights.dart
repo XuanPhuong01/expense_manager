@@ -22,6 +22,10 @@ class BudgetInsights {
   /// thang khong phu hop / khong con ngan sach.
   final int? suggestedDaily;
 
+  /// Gợi ý chi thêm mỗi ngày, bằng 0 khi hết/vượt hạn mức.
+  /// Không thay đổi suggestedDaily để giữ tương thích với logic cũ.
+  int? get dailyAllowance => daysRemaining > 0 ? (suggestedDaily ?? 0) : null;
+
   /// Du bao chi tieu cuoi thang theo trung binh ngay. Chi du bao
   /// sau it nhat 5 ngay de tranh canh bao khi qua it du lieu.
   final int? projectedSpending;
@@ -168,11 +172,26 @@ class BudgetPlanning {
     return BudgetStatus.within;
   }
 
-  static bool needsAttention(BudgetStatus status) =>
+  /// Cảnh báo chính chỉ dựa vào tỷ lệ sử dụng hạn mức thực tế.
+  static bool needsLimitAttention(BudgetStatus status) =>
       status == BudgetStatus.over ||
       status == BudgetStatus.exhausted ||
-      status == BudgetStatus.near ||
-      status == BudgetStatus.unplanned;
+      status == BudgetStatus.near;
+
+  /// Số danh mục cần chú ý, dùng chung ở Trang chủ và Ngân sách.
+  static int limitAttentionCount(
+    Map<String, int> limits,
+    Map<String, int> spending,
+  ) => limits.entries
+      .where(
+        (entry) =>
+            needsLimitAttention(status(entry.value, spending[entry.key] ?? 0)),
+      )
+      .length;
+
+  // Giữ hành vi cũ cho các API dự báo/kiểm thử hiện có.
+  static bool needsAttention(BudgetStatus status) =>
+      needsLimitAttention(status) || status == BudgetStatus.unplanned;
 
   /// Dùng chung một quy tắc dự báo cho thẻ danh mục và bộ lọc.
   static bool projectedRisk({

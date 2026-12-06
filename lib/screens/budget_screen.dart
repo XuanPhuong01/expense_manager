@@ -13,6 +13,7 @@ import 'receipt_scan_screen.dart' show ReceiptMoneyFormatter;
 
 import '../services/budget_service.dart';
 import '../utils/budget_insights.dart';
+import '../widgets/budget_daily_hint.dart';
 
 class BudgetScreen extends StatefulWidget {
   const BudgetScreen({super.key});
@@ -242,6 +243,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
         categoryName: category.label,
         currentLimit: current,
         spent: spent,
+        month: selectedMonth,
       ),
     );
     if (limit == null || !mounted) return;
@@ -336,6 +338,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
       (runningTotal, doc) =>
           runningTotal + (doc.data()['amount'] as num).toInt(),
     );
+    final insights = limit == null
+        ? null
+        : BudgetInsights.calculate(
+            limit: limit,
+            spent: total,
+            month: _month,
+            today: DateTime.now(),
+          );
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
     final wallets = FirebaseFirestore.instance
@@ -409,12 +419,25 @@ class _BudgetScreenState extends State<BudgetScreen> {
                                 Text(
                                   total > limit
                                       ? 'Vượt ${_money(total - limit)}'
+                                      : total == limit
+                                      ? 'Đã hết hạn mức (còn 0 đ)'
                                       : 'Còn ${_money(limit - total)}',
                                   style: TextStyle(
-                                    color: total > limit ? _red : _green,
+                                    color: total >= limit ? _red : _green,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
+                                if (insights != null)
+                                  BudgetDailyHint(insights: insights),
+                                if (insights != null &&
+                                    insights.projectedOverLimit)
+                                  Text(
+                                    'Nếu giữ nhịp chi hiện tại: khoảng ${_money(insights.projectedSpending!)} cuối tháng (tham khảo).',
+                                    style: const TextStyle(
+                                      color: AppColors.muted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
                               ] else
                                 const Text('Chưa đặt hạn mức'),
                             ],
@@ -598,23 +621,11 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     limits[category.key],
                     spending[category.key] ?? 0,
                   );
-              final risks = {
-                for (final category in ordered)
-                  category.key: BudgetPlanning.projectedRisk(
-                    limit: limits[category.key],
-                    spent: spending[category.key] ?? 0,
-                    month: _month,
-                    today: today,
-                  ),
-              };
               bool needsReview(_BudgetCategory category) =>
-                  BudgetPlanning.needsReview(
-                    status(category),
-                    projectedRisk: risks[category.key] ?? false,
-                  );
+                  BudgetPlanning.needsLimitAttention(status(category));
               int rank(_BudgetCategory category) => BudgetPlanning.reviewRank(
                 status(category),
-                projectedRisk: risks[category.key] ?? false,
+                projectedRisk: false,
               );
               ordered.sort((a, b) {
                 final order = rank(a).compareTo(rank(b));
@@ -626,7 +637,13 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     ? spendOrder
                     : a.label.compareTo(b.label);
               });
-              final attention = ordered.where(needsReview).length;
+              final attention = BudgetPlanning.limitAttentionCount(
+                limits,
+                spending,
+              );
+              final unplanned = ordered
+                  .where((c) => status(c) == BudgetStatus.unplanned)
+                  .length;
               final planned = ordered
                   .where((c) => limits.containsKey(c.key))
                   .length;
@@ -636,6 +653,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                       1 => needsReview(c),
                       2 => limits.containsKey(c.key),
                       3 => !limits.containsKey(c.key),
+                      4 => status(c) == BudgetStatus.unplanned,
                       _ => true,
                     },
                   )
@@ -691,10 +709,30 @@ class _BudgetScreenState extends State<BudgetScreen> {
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         subtitle: const Text(
-                          'Vượt, sắp hết, dự báo vượt hoặc chưa có hạn mức',
+                          'Sắp hết (từ 80%), đã hết hoặc đã vượt hạn mức',
                         ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => setState(() => _filter = 1),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (unplanned > 0) ...[
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: ListTile(
+                        leading: const Icon(
+                          Icons.playlist_add_outlined,
+                          color: AppColors.warning,
+                        ),
+                        title: Text(
+                          '$unplanned danh mục đã chi nhưng chưa đặt hạn mức',
+                        ),
+                        subtitle: const Text(
+                          'Đặt hạn mức nếu muốn theo dõi các khoản này.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => setState(() => _filter = 4),
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -735,6 +773,16 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     'Số đã chi tự động tính từ giao dịch trong tháng.',
                     style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
+                  if (_isCurrentMonth) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Gợi ý/ngày = tiền còn lại chia cho ${DateTime(today.year, today.month + 1, 0).day - today.day + 1} ngày còn lại (kể cả hôm nay).',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
@@ -745,6 +793,8 @@ class _BudgetScreenState extends State<BudgetScreen> {
                         'Cần chú ý ($attention)',
                         'Đã đặt ($planned)',
                         'Chưa đặt (${ordered.length - planned})',
+                        if (unplanned > 0 || _filter == 4)
+                          'Chi chưa đặt ($unplanned)',
                       ].asMap().entries)
                         ChoiceChip(
                           label: Text(entry.value),
@@ -877,13 +927,12 @@ class _BudgetScreenState extends State<BudgetScreen> {
               '${overview.overCount} mục vượt · ${overview.atLimitCount} mục hết hạn mức',
             ),
             if (overview.overCount == 0 &&
-                overview.atLimitCount == 0 &&
                 overview.unbudgetedSpending == 0 &&
                 insights != null &&
-                insights.suggestedDaily != null) ...[
+                insights.dailyAllowance != null) ...[
               const Divider(),
               Text(
-                'Mức tham khảo theo tổng: ${_money(insights.suggestedDaily!)} / ngày trong ${insights.daysRemaining} ngày còn lại (tính cả hôm nay).',
+                'Gợi ý chi thêm theo tổng: ${_money(insights.dailyAllowance!)} / ngày trong ${insights.daysRemaining} ngày còn lại. Vẫn cần xem hạn mức riêng của từng danh mục.',
               ),
             ],
             if (insights != null && insights.projectedOverLimit) ...[
@@ -893,6 +942,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
               ),
             ],
             const SizedBox(height: 12),
+            const Text(
+              'Gợi ý chi thêm mỗi ngày = (hạn mức − đã chi) chia cho số ngày còn lại, kể cả hôm nay; làm tròn xuống. Nếu hết hoặc vượt hạn mức, gợi ý là 0 đ. Chỉ áp dụng cho tháng hiện tại.',
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Cần chú ý: đã sử dụng từ 80% hạn mức. Chi chưa có hạn mức được nhắc riêng. Dự báo từ ngày thứ 5 chỉ để tham khảo, không dùng để phân loại cảnh báo.',
+            ),
+            const SizedBox(height: 8),
             const Text(
               'Còn theo tổng hạn mức = tổng hạn mức trừ chi ở các mục đã đặt. Không phải số dư ví hoặc số tiền chắc chắn có thể chi.',
             ),
@@ -1012,7 +1069,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
     final ratio = limit == null ? 0.0 : spent / limit;
     final isOver = limit != null && spent > limit;
     final isAtLimit = limit != null && spent == limit;
-    final isNear = limit != null && spent < limit && ratio >= 0.8;
+    final isNear = BudgetPlanning.status(limit, spent) == BudgetStatus.near;
     final insights = limit == null
         ? null
         : BudgetInsights.calculate(
@@ -1022,10 +1079,9 @@ class _BudgetScreenState extends State<BudgetScreen> {
             today: today,
           );
 
-    final isRisk = insights?.projectedOverLimit == true;
     final statusColor = isOver || isAtLimit
         ? _red
-        : isNear || isRisk
+        : isNear
         ? AppColors.warning
         : _green;
     final status = isOver
@@ -1034,8 +1090,6 @@ class _BudgetScreenState extends State<BudgetScreen> {
         ? 'Đã dùng hết ngân sách'
         : isNear
         ? 'Sắp hết ngân sách'
-        : isRisk
-        ? 'Có nguy cơ vượt'
         : 'Trong hạn mức';
     final String? warning = isOver
         ? 'Đã vượt ${_money(spent - limit)} so với hạn mức.'
@@ -1130,25 +1184,8 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   'Còn ${_money(insights.remaining)}',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-                if (insights.suggestedDaily != null && !isNear && !isRisk)
-                  Text(
-                    'Tham khảo ${_money(insights.suggestedDaily!)} / ngày',
-                    style: const TextStyle(
-                      color: AppColors.muted,
-                      fontSize: 12,
-                    ),
-                  ),
               ],
-              if (insights != null && insights.projectedOverLimit) ...[
-                const SizedBox(height: 8),
-                Text(
-                  'Ước tính cuối tháng: ${_money(insights.projectedSpending!)} (nếu giữ mức chi trung bình).',
-                  style: const TextStyle(
-                    color: AppColors.warning,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
+              if (insights != null) BudgetDailyHint(insights: insights),
               if (warning != null) ...[
                 const SizedBox(height: 10),
                 Container(
@@ -1209,11 +1246,13 @@ class _BudgetEditorDialog extends StatefulWidget {
     required this.categoryName,
     required this.currentLimit,
     required this.spent,
+    required this.month,
   });
 
   final String categoryName;
   final int? currentLimit;
   final int spent;
+  final DateTime month;
 
   @override
   State<_BudgetEditorDialog> createState() => _BudgetEditorDialogState();
@@ -1298,20 +1337,35 @@ class _BudgetEditorDialogState extends State<_BudgetEditorDialog> {
                   return const Text('Nhập hạn mức hoặc chọn mức nhanh.');
                 }
                 final delta = amount - widget.spent;
-                return Text(
-                  delta < 0
-                      ? 'Vượt ${formatReceiptMoney(delta.abs())} đ nếu lưu hạn mức này.'
-                      : delta == 0
-                      ? 'Đã dùng hết hạn mức nếu lưu.'
-                      : 'Còn ${formatReceiptMoney(delta)} đ theo hạn mức mới.',
-                  style: TextStyle(
-                    color: delta < 0
-                        ? AppColors.expense
-                        : delta == 0
-                        ? AppColors.warning
-                        : AppColors.income,
-                    fontWeight: FontWeight.w600,
-                  ),
+                final insights = BudgetInsights.calculate(
+                  limit: amount,
+                  spent: widget.spent,
+                  month: widget.month,
+                  today: DateTime.now(),
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      delta < 0
+                          ? 'Vượt ${formatReceiptMoney(delta.abs())} đ nếu lưu hạn mức này.'
+                          : delta == 0
+                          ? 'Đã dùng hết hạn mức nếu lưu.'
+                          : 'Còn ${formatReceiptMoney(delta)} đ theo hạn mức mới.',
+                      style: TextStyle(
+                        color: delta < 0
+                            ? AppColors.expense
+                            : delta == 0
+                            ? AppColors.warning
+                            : AppColors.income,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    BudgetDailyHint(
+                      insights: insights,
+                      label: 'Nếu lưu, gợi ý chi thêm',
+                    ),
+                  ],
                 );
               },
             ),
