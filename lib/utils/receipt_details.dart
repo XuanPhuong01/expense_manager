@@ -93,7 +93,7 @@ class ReceiptDetailsParser {
 
   ReceiptDetails parse(List<ReceiptLine> lines, {DateTime? today}) {
     final raw = lines.map((l) => l.text).join('\n');
-    final merchant = _merchant(lines);
+    final merchant = _retailBrand(lines) ?? _merchant(lines);
     return ReceiptDetails(
       merchant: merchant,
       date: _date(lines, today ?? DateTime.now()),
@@ -137,7 +137,40 @@ class ReceiptDetailsParser {
       return null;
     }
 
-    return classify(head) ?? classify(all) ?? 'Khác';
+    final byMerchant = classify(head);
+    if (byMerchant != null) return byMerchant;
+    if (RegExp(
+          r'\b(?:allopurinol|paracetamol|amoxicillin|ibuprofen|thuoc vien)\b',
+        ).hasMatch(all) &&
+        RegExp(r'\b(?:hop|vien|tuyp|mg|thuoc)\b').hasMatch(all)) {
+      return 'Sức khỏe';
+    }
+    return classify(all) ?? 'Khác';
+  }
+
+  // Use recognizable contact details only in a retail receipt context.
+  // Do not infer a merchant from a random product or from a VAT buyer.
+  String? _retailBrand(List<ReceiptLine> lines) {
+    final normalized = lines.map((line) => normalize(line.text)).toList();
+    if (!normalized.any(
+      (line) =>
+          RegExp(r'^(?:phieu tinh tien|don hang sieu thi)(?:\s|:|$)')
+              .hasMatch(line),
+    )) {
+      return null;
+    }
+    final contact = normalized.any((line) {
+      if (!RegExp(r'^(?:email|website|www)(?:\s|[:.]|$)').hasMatch(line)) {
+        return false;
+      }
+      final compact = line.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      return compact.contains('coopmart') || compact.contains('co0pmart');
+    });
+    if (!contact) return null;
+    final branch = normalized.any(
+      (line) => RegExp(r'\blong bien\b').hasMatch(line),
+    );
+    return branch ? 'Co.opmart Long Biên' : 'Co.opmart';
   }
 
   String? _merchant(List<ReceiptLine> lines) {
@@ -181,6 +214,14 @@ class ReceiptDetailsParser {
       final line = lines[i];
       final text = line.text.trim().replaceAll(RegExp(r'\s+'), ' ');
       final n = normalize(text);
+      final compact = n.replaceAll(RegExp(r'[^a-z]'), '');
+      if (RegExp(
+            r'^(?:da giao hang|da thanh toan|da thu tien|kiem tra hang|giao hang va)\b',
+          ).hasMatch(n) ||
+          compact.contains('glaohang') ||
+          compact.contains('giaohang')) {
+        continue;
+      }
       if (text.length < 4 || text.length > 100) {
         continue;
       }

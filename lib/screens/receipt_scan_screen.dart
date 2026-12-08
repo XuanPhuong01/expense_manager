@@ -227,8 +227,10 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
       date: _receiptDate,
       category: _category,
     );
+    final priorReview = _review;
     final priorAmountEdited = _amountEdited;
-    final previousAmount = _amountValue ?? _previousAmountCandidate;
+    final currentAmount = _amountValue;
+    final previousAmount = currentAmount ?? _previousAmountCandidate;
     // Only a user selection or a plausible prior automatic total can be
     // offered again. Do not recycle arbitrary OCR quantities.
     final reusableAmount =
@@ -268,13 +270,30 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
     final lines = _receiptLines(recognized);
     final review = const ReceiptReviewParser().analyze(lines);
     final details = const ReceiptDetailsParser().parse(lines);
-    final suggested = review.suggestedAmount;
+    final retainedSuggestion = allowMerge && !priorAmountEdited
+        ? retainReceiptSuggestion(
+            previous: priorReview,
+            next: review,
+            amount: previousAmount,
+          )
+        : null;
+    final suggested = review.suggestedAmount ?? retainedSuggestion;
     final conflict =
         allowMerge &&
         reusableAmount &&
         suggested != null &&
         previousAmount != suggested;
-    final effectiveSuggestion = conflict ? null : suggested;
+    final manualAmount =
+        allowMerge &&
+            priorAmountEdited &&
+            !review.isAdjustment &&
+            !review.multipleReceipts &&
+            currentAmount != null &&
+            currentAmount > 0 &&
+            currentAmount <= ReceiptParser.maxAmount
+        ? currentAmount
+        : null;
+    final effectiveSuggestion = conflict ? null : (manualAmount ?? suggested);
     _logOcrLayout(recognized, suggested);
     setState(() {
       _recognizedText = recognized.text.trim();
@@ -321,7 +340,11 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
             allowMerge &&
             priorAmountEdited &&
             previousAmount == effectiveSuggestion;
-        _scanMessage = 'Đã gợi ý tổng tiền. Hãy đối chiếu với ảnh.';
+        _scanMessage = retainedSuggestion != null
+            ? 'Hai lần quét cùng đọc được số tiền này. Hãy đối chiếu với ảnh.'
+            : manualAmount != null
+            ? 'Giữ số tiền bạn đã chọn. Hãy đối chiếu với ảnh.'
+            : 'Đã gợi ý tổng tiền. Hãy đối chiếu với ảnh.';
       } else if (review.options.isNotEmpty) {
         _scanMessage = 'Chưa chắc chắn tổng tiền. Chọn một ứng viên hoặc nhập tay sau khi đối chiếu.';
       } else {
@@ -853,6 +876,12 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                             'Nếu chữ đang nằm ngang hoặc lộn ngược, hãy xoay ảnh về chiều đọc bình thường rồi quét lại.',
                             style: theme.textTheme.bodySmall,
                           ),
+                        ),
+                      if (multi && !_isProcessing)
+                        OutlinedButton.icon(
+                          onPressed: _cropReceipt,
+                          icon: const Icon(Icons.crop_rotate),
+                          label: const Text('Cắt riêng một hóa đơn'),
                         ),
                       _buildOptions(),
                     ],

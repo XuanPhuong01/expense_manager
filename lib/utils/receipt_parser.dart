@@ -307,6 +307,11 @@ class ReceiptParser {
         var text = _normalize(raw);
         if (isChange) {
           text = text.replaceFirst(RegExp(r'^[-−]\s*'), '');
+          // A currency glyph can be misread as a trailing 4. Accept this
+          // only for a change value; reconciliation still requires evidence.
+          final glyph = RegExp(r'^(\d{1,3}(?:[.,]\d{3})+)\s+4$')
+              .firstMatch(text);
+          if (glyph != null) text = glyph.group(1)!;
           if (RegExp(r'^0(?:[.,]00)?(?:\s*(?:d|dong|vnd|₫))?$')
               .hasMatch(text)) {
             return 0;
@@ -325,10 +330,17 @@ class ReceiptParser {
         final match = pattern.firstMatch(text);
         if (match == null) continue;
         if (pattern == totalLabel && _excluded.hasMatch(text)) continue;
-        final tail = text
+        var tail = text
             .substring(match.end)
             .replaceFirst(RegExp(r'^\s*[:=]\s*'), '')
             .trim();
+        // OCR may read the colon after the cash label as i/l. Only
+        // recover it with geometry; never parse the stray letter as money.
+        if (pattern == cash &&
+            label.hasBounds &&
+            RegExp(r'^[il]$').hasMatch(tail)) {
+          tail = '';
+        }
         if (tail.isNotEmpty) {
           final value = parse(tail);
           if (value != null) found.add(value);
@@ -366,32 +378,83 @@ class ReceiptParser {
     final amount = tenders.single - changes.single;
     if (amount <= 0) return null;
     if (!totals.contains(amount)) {
-      // When OCR separates labels and amounts, require an explicit total
-      // label plus at least two occurrences of the computed printed amount.
-      if (totals.isNotEmpty ||
-          !lines.any((line) {
-            final text = _normalize(line.text);
-            return totalLabel.hasMatch(text) && !_excluded.hasMatch(text);
-          })) {
-        return null;
-      }
+      if (totals.isNotEmpty) return null;
+      final hasTotalLabel = lines.any((line) {
+        final text = _normalize(line.text);
+        return totalLabel.hasMatch(text) && !_excluded.hasMatch(text);
+      });
       final printed = lines
           .where(
             (line) =>
                 _money(line.text) == amount && !_quantityColumn(line, lines),
           )
           .toList();
-      if (printed.length < 2) return null;
-      if (printed.every((line) => line.hasBounds) &&
-          !printed
-              .skip(1)
-              .any(
-                (line) =>
-                    (line.centerY - printed.first.centerY).abs() >
-                        line.height * .5 ||
-                    (line.centerX - printed.first.centerX).abs() > line.height,
-              )) {
-        return null;
+      if (!hasTotalLabel) {
+        // Receipts without a total label: require an explicit tender, a
+        // receipt heading and an independently labeled single item amount.
+        // A tender/change pair alone is intentionally insufficient.
+        final heading = lines.any(
+          (line) => RegExp(
+            r'^(?:hoa don ban hang|hoa don thanh toan|phieu thanh toan|phieu tinh tien)(?:\s|:|$)',
+          ).hasMatch(_normalize(line.text)),
+        );
+        final item = RegExp(
+          r'^(?:mat hang|hang hoa|san pham)\s+[a-z0-9][a-z0-9 ]{0,30}?\s*[:=]?\s+(\d{1,3}(?:[., ]\d{3})+|\d{4,8})(?:\s*(?:d|dong|vnd|₫))?$',
+        );
+        final items = <int>[];
+        var itemLabels = 0;
+        for (final line in lines) {
+          final text = _normalize(line.text);
+          if (RegExp(r'^(?:mat hang|hang hoa|san pham)\s+').hasMatch(text)) {
+            itemLabels++;
+          }
+          final match = item.firstMatch(text);
+          if (match != null) {
+            final value = _money(match.group(1)!);
+            if (value != null) items.add(value);
+          } else if (line.hasBounds &&
+              RegExp(
+                r'^(?:mat hang|hang hoa|san pham)\s+[a-z0-9][a-z0-9 ]{0,30}$',
+              ).hasMatch(text)) {
+            final row = printed
+                .where(
+                  (value) =>
+                      value.hasBounds &&
+                      value.left! >= line.right! &&
+                      _sameRow(line, value),
+                )
+                .toList();
+            if (row.length == 1) items.add(amount);
+          }
+        }
+        if (!heading ||
+            explicitTender.length != 1 ||
+            itemLabels != 1 ||
+            items.length != 1 ||
+            items.single != amount ||
+            lines.any(
+              (line) => RegExp(
+                r'\b(?:giam gia|chiet khau|vat|thue|phu phi|tra gop|chuyen khoan)\b',
+              ).hasMatch(_normalize(line.text)),
+            )) {
+          return null;
+        }
+      } else {
+        // Preserve the previous requirement for a repeated printed total
+        // when there is no reliable same-row total.
+        if (printed.length < 2) return null;
+        if (printed.every((line) => line.hasBounds) &&
+            !printed
+                .skip(1)
+                .any(
+                  (line) =>
+                      (line.centerY - printed.first.centerY).abs() >
+                          line.height * .5 ||
+                      (line.centerX - printed.first.centerX).abs() >
+                          line.height,
+                )) {
+          return null;
+        }
       }
     }
     return ReceiptTotal(
@@ -737,7 +800,13 @@ class ReceiptReviewParser {
     }
 
     if (auto != null) {
-      add(auto.amount, 'Gợi ý từ bộ phân tích tổng tiền', 1000);
+      add(
+        auto.amount,
+        auto.source == 'cashReconciliation'
+            ? 'Đối chiếu tiền khách đưa và tiền thừa'
+            : 'Gợi ý từ bộ phân tích tổng tiền',
+        1000,
+      );
     }
     final anchorPattern = RegExp(
       r'^(?:tong cong tien thanh toan|tong tien phai thanh toan|tong tien thanh toan|tong thanh toan|tong cong|tong tien|khach phai tra|thuc tra|thanh toan|tong t\.? toan|t\s*\.\s*cong|grand total|total payment|total of payment|amount due)(?=$|\s|[:=])',
@@ -813,4 +882,33 @@ class ReceiptReviewParser {
       multipleReceipts: multiple,
     );
   }
+}
+
+/// Preserve a prior suggestion only when a same-receipt retry independently
+/// still sees that amount and has no conflicting total-level candidate.
+int? retainReceiptSuggestion({
+  required ReceiptReview? previous,
+  required ReceiptReview next,
+  required int? amount,
+}) {
+  if (previous == null ||
+      amount == null ||
+      amount <= 0 ||
+      previous.isAdjustment ||
+      previous.multipleReceipts ||
+      next.isAdjustment ||
+      next.multipleReceipts ||
+      previous.suggestedAmount != amount ||
+      next.suggestedAmount != null) {
+    return null;
+  }
+  if (!next.options.any(
+        (option) => option.amount == amount && option.priority >= 65,
+      ) ||
+      next.options.any(
+        (option) => option.amount != amount && option.priority >= 85,
+      )) {
+    return null;
+  }
+  return amount;
 }
