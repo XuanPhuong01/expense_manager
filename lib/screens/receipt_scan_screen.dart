@@ -14,6 +14,7 @@ import '../utils/receipt_parser.dart';
 import '../utils/receipt_details.dart';
 import '../utils/receipt_image_enhancer.dart';
 import 'receipt_crop_screen.dart';
+import 'receipt_batch_screen.dart';
 import 'receipt_advanced_screen.dart';
 import '../utils/receipt_advanced_image.dart';
 import '../utils/receipt_advanced_pixels.dart';
@@ -969,6 +970,21 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _isProcessing
+                  ? null
+                  : () async {
+                      await Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              ReceiptBatchScreen(toLines: _receiptLines),
+                        ),
+                      );
+                    },
+              icon: const Icon(Icons.collections_outlined),
+              label: const Text('Quét nhiều hóa đơn'),
             ),
             if (_isProcessing) ...[
               const SizedBox(height: 16),
