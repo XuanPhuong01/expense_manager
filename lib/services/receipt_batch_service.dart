@@ -59,9 +59,13 @@ class ReceiptBatchService {
         throw StateError('Ví không còn hoạt động.');
       }
       final balance = data['balance'];
-      if (balance is! int || balance < entry.value) {
+      if (balance is! int) {
+        throw StateError('Không xác minh được số dư ví.');
+      }
+      if (balance < entry.value) {
+        final shortage = BatchWalletShortage(entry.key, balance, entry.value);
         throw StateError(
-          'Một ví không đủ số dư cho tổng các hóa đơn chưa lưu.',
+          'Không đủ số dư. ${shortage.describe((data['name'] ?? 'Ví').toString())}',
         );
       }
     }
@@ -149,8 +153,14 @@ class ReceiptBatchService {
         throw StateError('Ví không còn hoạt động.');
       }
       final balance = data['balance'];
-      if (balance is! int || balance < row.amount) {
-        throw StateError('Ví không đủ số dư.');
+      if (balance is! int) {
+        throw StateError('Không xác minh được số dư ví.');
+      }
+      if (balance < row.amount) {
+        final shortage = BatchWalletShortage(row.walletId, balance, row.amount);
+        throw StateError(
+          'Không đủ số dư. ${shortage.describe((data['name'] ?? 'Ví').toString())}',
+        );
       }
       if (!CategoryCatalog.expense.contains(row.category)) {
         final category = (await tx.get(

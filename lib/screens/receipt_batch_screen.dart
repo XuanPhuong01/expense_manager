@@ -12,6 +12,7 @@ import '../services/receipt_batch_service.dart';
 import '../utils/receipt_advanced_image.dart';
 import '../utils/receipt_advanced_pixels.dart';
 import '../utils/receipt_batch.dart';
+import '../utils/receipt_batch_split.dart';
 import '../utils/receipt_details.dart';
 import '../utils/receipt_parser.dart';
 import '../widgets/category_scope.dart';
@@ -89,7 +90,10 @@ class _ReceiptBatchScreenState extends State<ReceiptBatchScreen> {
     super.dispose();
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool saving = false,
+  }) async {
     if (_busy || !mounted) {
       return;
     }
@@ -101,11 +105,47 @@ class _ReceiptBatchScreenState extends State<ReceiptBatchScreen> {
       await action();
     } catch (e) {
       if (mounted) {
-        setState(
-          () => _message = e is StateError
-              ? e.message.toString()
-              : 'Không thể hoàn tất. Kiểm tra kết nối hoặc ảnh và thử lại.',
-        );
+        final message = e is StateError
+            ? e.message.toString()
+            : (saving
+                  ? 'Không thể hoàn tất. Kiểm tra kết nối và thử lại.'
+                  : 'Không thể hoàn tất. Kiểm tra kết nối hoặc ảnh và thử lại.');
+        setState(() => _message = message);
+        if (saving) {
+          await showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              icon: Icon(
+                Icons.error_outline,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                _locked ? 'Chưa lưu được toàn bộ' : 'Chưa thể lưu hóa đơn',
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(message),
+                    const SizedBox(height: 12),
+                    Text(
+                      _locked
+                          ? 'Một số giao dịch có thể đã lưu. Giữ nguyên danh sách và kiểm tra lại trước khi lưu tiếp.'
+                          : 'Chưa thực hiện ghi giao dịch. Hãy kiểm tra số dư, ví thanh toán hoặc kết nối rồi thử lại.',
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Đã hiểu'),
+                ),
+              ],
+            ),
+          );
+        }
       }
     } finally {
       if (mounted) {
@@ -285,20 +325,132 @@ class _ReceiptBatchScreenState extends State<ReceiptBatchScreen> {
     });
   }
 
-  Future<void> _split(_ReceiptRow row) async {
+  Future<List<ReceiptRegion>?> _chooseDivider(
+    _ReceiptRow row,
+    ReceiptGray gray,
+  ) async {
+    var vertical = gray.width >= gray.height;
+    var cut = suggestBatchDivider(gray, vertical: vertical);
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: const Text('Tách 2 hóa đơn'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Nếu ảnh có đúng hai tờ, chỉnh đường chia vào khoảng trống giữa chúng.',
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('Trái / phải')),
+                    ButtonSegment(value: false, label: Text('Trên / dưới')),
+                  ],
+                  selected: {vertical},
+                  onSelectionChanged: (v) => update(() {
+                    vertical = v.first;
+                    cut = suggestBatchDivider(gray, vertical: vertical);
+                  }),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: 300,
+                  height: 220,
+                  child: LayoutBuilder(
+                    builder: (context, bounds) {
+                      final ratio = gray.width / gray.height;
+                      final width = (220 * ratio)
+                          .clamp(0.0, bounds.maxWidth)
+                          .toDouble();
+                      final height = width / ratio;
+                      return Center(
+                        child: SizedBox(
+                          width: width,
+                          height: height,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.file(File(row.path), fit: BoxFit.fill),
+                              Positioned(
+                                left: vertical ? width * cut - 1 : 0,
+                                top: vertical ? 0 : height * cut - 1,
+                                width: vertical ? 3 : width,
+                                height: vertical ? height : 3,
+                                child: const ColoredBox(
+                                  color: Colors.deepOrange,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Slider(
+                  value: cut,
+                  min: .2,
+                  max: .8,
+                  onChanged: (value) => update(() => cut = value),
+                ),
+                const Text(
+                  'Nếu có hơn hai tờ hoặc đường chia cắt vào chữ, hãy hủy và dùng Cắt thêm tờ.',
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Xem 2 vùng'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || accepted != true) {
+      return null;
+    }
+    return batchDividerRegions(cut, vertical: vertical);
+  }
+
+  Future<void> _split(_ReceiptRow row, {bool forceDivider = false}) async {
     if (row.review?.isAdjustment == true || row.parentOfCrops) {
       return;
     }
     await _run(() async {
       final gray = await readReceiptGray(row.path);
-      final regions = await proposeReceiptRegions(gray);
+      var regions = forceDivider
+          ? <ReceiptRegion>[]
+          : await proposeReceiptRegions(gray);
       if (!mounted) {
         return;
       }
-      if (regions.length < 2 ||
-          _rows.length - 1 + regions.length > batchReceiptLimit) {
+      if (_rows.length >= batchReceiptLimit) {
         setState(
-          () => _message = 'Chưa tìm được ít nhất hai vùng rõ hoặc vượt giới hạn. Hãy dùng Cắt thêm tờ hoặc chụp từng hóa đơn.',
+          () => _message =
+              'Danh sách đã đủ $batchReceiptLimit tờ. Hãy bỏ một mục trước khi tách.',
+        );
+        return;
+      }
+      if (regions.length < 2) {
+        final proposed = await _chooseDivider(row, gray);
+        if (!mounted || proposed == null) {
+          return;
+        }
+        regions = proposed;
+      }
+      if (_rows.length - 1 + regions.length > batchReceiptLimit) {
+        setState(
+          () => _message =
+              'Vượt giới hạn $batchReceiptLimit tờ. Hãy bỏ bớt mục trước khi tách.',
         );
         return;
       }
@@ -320,7 +472,7 @@ class _ReceiptBatchScreenState extends State<ReceiptBatchScreen> {
       final accept = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('Tìm thấy ${paths.length} vùng gợi ý'),
+          title: Text('Kiểm tra ${paths.length} vùng trước khi tách'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -727,7 +879,7 @@ class _ReceiptBatchScreenState extends State<ReceiptBatchScreen> {
       if (mounted) {
         setState(() => _message = 'Đã lưu đủ ${rows.length} giao dịch.');
       }
-    });
+    }, saving: true);
   }
 
   Future<void> _exit() async {
@@ -795,16 +947,59 @@ class _ReceiptBatchScreenState extends State<ReceiptBatchScreen> {
                   };
                   final catalog = CategoryScope.of(context);
                   final canEdit = !_busy && !_locked;
+                  // Only confirmed, unsaved receipts with a valid selected wallet count.
+                  final pendingTotals = <String, int>{};
+                  for (final r in _rows) {
+                    final walletId = r.wallet ?? _commonWallet;
+                    final amount = r.amount;
+                    if (r.saved ||
+                        !r.confirmed ||
+                        r.blocked ||
+                        amount == null ||
+                        amount <= 0 ||
+                        amount > batchMaxMoney ||
+                        walletId == null ||
+                        !ids.contains(walletId)) {
+                      continue;
+                    }
+                    pendingTotals.update(
+                      walletId,
+                      (value) => value + amount,
+                      ifAbsent: () => amount,
+                    );
+                  }
+                  final balances = <String, int>{};
+                  for (final d in wallets) {
+                    final balance = d.data()['balance'];
+                    if (balance is int) {
+                      balances[d.id] = balance;
+                    }
+                  }
+                  final shortages = batchWalletShortages(
+                    pendingTotals,
+                    balances,
+                  );
+                  final serverBalance =
+                      !snapshot.hasError &&
+                      snapshot.data?.metadata.isFromCache == false &&
+                      snapshot.data?.metadata.hasPendingWrites == false;
+                  // A locked batch must reconcile existing IDs on the server before any
+                  // retry. A cache snapshot is not authoritative either.
+                  final blockForFunds =
+                      !_locked && serverBalance && shortages.isNotEmpty;
                   final canSave =
                       !_busy &&
                       !_allSaved &&
                       _rows.isNotEmpty &&
+                      !blockForFunds &&
                       (_locked ||
                           (_rows.every(
                             (r) =>
                                 r.confirmed &&
                                 !r.blocked &&
                                 r.amount != null &&
+                                r.amount! > 0 &&
+                                r.amount! <= batchMaxMoney &&
                                 catalog
                                     .choices('expense')
                                     .contains(r.category) &&
@@ -821,314 +1016,640 @@ class _ReceiptBatchScreenState extends State<ReceiptBatchScreen> {
                         ),
                       )
                       .toList();
-                  return ListView(
-                    padding: const EdgeInsets.all(16),
+                  final theme = Theme.of(context);
+                  final colors = theme.colorScheme;
+                  final confirmedTotal = _rows
+                      .where((r) => r.confirmed && !r.blocked)
+                      .fold(
+                        0,
+                        (runningTotal, r) => runningTotal + (r.amount ?? 0),
+                      );
+                  final saveLabel = _locked
+                      ? (_allSaved ? 'Đã lưu tất cả' : 'Kiểm tra và lưu tiếp')
+                      : blockForFunds
+                      ? 'Không đủ số dư'
+                      : shortages.isNotEmpty
+                      ? 'Kiểm tra số dư và lưu'
+                      : 'Lưu ${_rows.length} giao dịch';
+                  return Column(
                     children: [
-                      const Text(
-                        'Chọn nhiều ảnh hoặc chụp thêm từng tờ. Kiểm tra số tiền trước khi lưu.',
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed:
-                                  canEdit && _rows.length < batchReceiptLimit
-                                  ? () => _pick(false)
-                                  : null,
-                              icon: const Icon(Icons.photo_library_outlined),
-                              label: const Text('Chọn ảnh'),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed:
-                                  canEdit && _rows.length < batchReceiptLimit
-                                  ? () => _pick(true)
-                                  : null,
-                              icon: const Icon(Icons.camera_alt_outlined),
-                              label: const Text('Chụp thêm'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (_busy) ...[
-                        const LinearProgressIndicator(),
-                        Text(_progress ?? 'Đang xử lý…'),
-                      ],
-                      Card(
-                        child: Padding(
+                      Expanded(
+                        child: ListView(
                           padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Tổng tiền tạm tính · ${_rows.length}/$batchReceiptLimit tờ',
+                          children: [
+                            const Text(
+                              'Chọn nhiều ảnh hoặc chụp thêm từng tờ. Kiểm tra số tiền trước khi lưu.',
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: FilledButton.icon(
+                                    onPressed:
+                                        canEdit &&
+                                            _rows.length < batchReceiptLimit
+                                        ? () => _pick(false)
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.photo_library_outlined,
+                                    ),
+                                    label: const Text('Chọn ảnh'),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed:
+                                        canEdit &&
+                                            _rows.length < batchReceiptLimit
+                                        ? () => _pick(true)
+                                        : null,
+                                    icon: const Icon(Icons.camera_alt_outlined),
+                                    label: const Text('Chụp thêm'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_busy) ...[
+                              const LinearProgressIndicator(),
+                              Text(_progress ?? 'Đang xử lý…'),
+                            ],
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(
+                                color: colors.primaryContainer,
+                                borderRadius: BorderRadius.circular(20),
                               ),
-                              Text(
-                                _money(_total),
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .headlineMedium,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'TỔNG TIỀN TẠM TÍNH',
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                          color: colors.onPrimaryContainer,
+                                        ),
+                                  ),
+                                  Text(
+                                    _money(_total),
+                                    style: theme.textTheme.headlineMedium
+                                        ?.copyWith(
+                                          color: colors.onPrimaryContainer,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  LinearProgressIndicator(
+                                    value: _rows.isEmpty
+                                        ? 0
+                                        : _confirmedCount / _rows.length,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    '$_confirmedCount/${_rows.length} đã đối chiếu · ${_rows.where((r) => r.saved).length} đã lưu',
+                                    style: TextStyle(
+                                      color: colors.onPrimaryContainer,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Đã đối chiếu: ${_money(confirmedTotal)}',
+                                    style: TextStyle(
+                                      color: colors.onPrimaryContainer,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${_rows.length}/$batchReceiptLimit mục · Không cộng ảnh chưa xác định tiền hoặc bị cảnh báo.',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: colors.onPrimaryContainer,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              Text(
-                                'Đã đối chiếu $_confirmedCount/${_rows.length} · Đã lưu ${_rows.where((r) => r.saved).length}/${_rows.length}',
+                            ),
+                            const SizedBox(height: 12),
+                            if (_message != null)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Text(_message!),
                               ),
-                              Text(
-                                'Đã đối chiếu: ${_money(_rows.where((r) => r.confirmed && !r.blocked).fold(0, (runningTotal, r) => runningTotal + (r.amount ?? 0)))}',
-                              ),
+                            if (_locked && !_allSaved)
                               const Text(
-                                'Không cộng tờ chưa có số tiền hoặc có cảnh báo nhiều hóa đơn/điều chỉnh giảm.',
+                                'Đang lưu dở hoặc chưa xác minh được. Chỉ thử lại trong phiên này; không quét lại những tờ đã lưu.',
                               ),
+                            if (snapshot.hasError)
+                              const Text(
+                                'Không tải được ví. Kiểm tra kết nối.',
+                              ),
+                            DropdownButtonFormField<String>(
+                              key: ValueKey(
+                                'common-${ids.contains(_commonWallet) ? _commonWallet : ''}',
+                              ),
+                              initialValue: ids.contains(_commonWallet)
+                                  ? _commonWallet
+                                  : null,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Ví thanh toán chung',
+                              ),
+                              items: walletItems(),
+                              onChanged: canEdit
+                                  ? (v) => setState(() => _commonWallet = v)
+                                  : null,
+                            ),
+                            if (!_locked && shortages.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Semantics(
+                                liveRegion: true,
+                                child: Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: colors.errorContainer,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: colors.error),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            Icons.warning_amber_rounded,
+                                            color: colors.onErrorContainer,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              blockForFunds
+                                                  ? 'Không đủ số dư để lưu'
+                                                  : 'Số dư tạm tính chưa đủ',
+                                              style: theme.textTheme.titleSmall
+                                                  ?.copyWith(
+                                                    color:
+                                                        colors.onErrorContainer,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 6),
+                                      for (final shortage in shortages) ...[
+                                        Text(
+                                          walletNames[shortage.walletId] ??
+                                              'Ví',
+                                          style: TextStyle(
+                                            color: colors.onErrorContainer,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Số dư: ${_money(shortage.balance)} · Cần: ${_money(shortage.requiredAmount)}',
+                                          style: TextStyle(
+                                            color: colors.onErrorContainer,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Còn thiếu ${_money(shortage.missing)}',
+                                          style: TextStyle(
+                                            color: colors.onErrorContainer,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                      ],
+                                      Text(
+                                        blockForFunds
+                                            ? 'Đổi ví chung hoặc ví riêng, hoặc bỏ bớt hóa đơn. Nút lưu sẽ tự mở khi đủ số dư.'
+                                            : 'Số dư chưa được xác minh trên máy chủ. Ứng dụng sẽ kiểm tra lại trước khi ghi.',
+                                        style: TextStyle(
+                                          color: colors.onErrorContainer,
+                                        ),
+                                      ),
+                                      if (_confirmedCount < _rows.length)
+                                        Text(
+                                          'Tạm tính theo các hóa đơn đã đối chiếu.',
+                                          style: TextStyle(
+                                            color: colors.onErrorContainer,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (canEdit &&
+                                _rows.any(
+                                  (r) =>
+                                      !r.confirmed &&
+                                      !r.blocked &&
+                                      r.error == null &&
+                                      r.review?.suggestedAmount != null,
+                                ))
+                              OutlinedButton.icon(
+                                onPressed: _confirmSuggestions,
+                                icon: const Icon(Icons.fact_check_outlined),
+                                label: const Text(
+                                  'Đối chiếu nhanh các đề xuất',
+                                ),
+                              ),
+                            const SizedBox(height: 10),
+                            for (var i = 0; i < _rows.length; i++)
+                              Builder(
+                                builder: (context) {
+                                  final r = _rows[i];
+                                  return Card(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(12),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              GestureDetector(
+                                                onTap: () =>
+                                                    _zoom(context, r.path),
+                                                child: ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  child: Image.file(
+                                                    File(r.path),
+                                                    width: 64,
+                                                    height: 90,
+                                                    fit: BoxFit.contain,
+                                                    cacheWidth: 200,
+                                                    errorBuilder: (_, _, _) =>
+                                                        const Icon(
+                                                          Icons
+                                                              .broken_image_outlined,
+                                                        ),
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 12),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      'Hóa đơn ${i + 1}${r.region ? ' · Vùng cắt' : ''}',
+                                                      style: theme
+                                                          .textTheme
+                                                          .labelMedium,
+                                                    ),
+                                                    Text(
+                                                      r.merchant.isEmpty
+                                                          ? 'Chưa rõ cửa hàng'
+                                                          : r.merchant,
+                                                      maxLines: 2,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: theme
+                                                          .textTheme
+                                                          .titleSmall,
+                                                    ),
+                                                    Text(
+                                                      r.amount == null
+                                                          ? 'Chưa xác định tiền'
+                                                          : _money(r.amount!),
+                                                      style: theme
+                                                          .textTheme
+                                                          .titleLarge
+                                                          ?.copyWith(
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                          ),
+                                                    ),
+                                                    Text(
+                                                      '${catalog.label(r.category)}${r.date == null ? '' : ' · ${formatReceiptDate(r.date!)}'}',
+                                                      style: theme
+                                                          .textTheme
+                                                          .bodySmall,
+                                                    ),
+                                                    const SizedBox(height: 5),
+                                                    Text(
+                                                      r.saved
+                                                          ? 'Đã lưu'
+                                                          : r.parentOfCrops
+                                                          ? 'Ảnh nguồn đã cắt – cần bỏ trước khi lưu'
+                                                          : r.blocked
+                                                          ? (r.review?.isAdjustment ==
+                                                                    true
+                                                                ? 'Điều chỉnh giảm – không lưu khoản chi'
+                                                                : 'Nhiều hóa đơn – cần tách riêng')
+                                                          : r.confirmed
+                                                          ? 'Đã đối chiếu'
+                                                          : 'Cần đối chiếu',
+                                                      style: TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: r.blocked
+                                                            ? colors.error
+                                                            : r.confirmed
+                                                            ? colors.primary
+                                                            : colors
+                                                                  .onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                    if (r.error != null)
+                                                      Text(
+                                                        r.error!,
+                                                        style: TextStyle(
+                                                          color: colors.error,
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
+                                              ),
+                                              if (canEdit)
+                                                PopupMenuButton<String>(
+                                                  tooltip: 'Công cụ hóa đơn',
+                                                  onSelected: (action) {
+                                                    if (action == 'remove') {
+                                                      setState(() {
+                                                        _pickedPaths.remove(
+                                                          r.path,
+                                                        );
+                                                        _rows.remove(r);
+                                                      });
+                                                    }
+                                                    if (action == 'improve') {
+                                                      unawaited(_improve(r));
+                                                    }
+                                                    if (action == 'split') {
+                                                      unawaited(_split(r));
+                                                    }
+                                                    if (action == 'divider') {
+                                                      unawaited(
+                                                        _split(
+                                                          r,
+                                                          forceDivider: true,
+                                                        ),
+                                                      );
+                                                    }
+                                                    if (action == 'crop') {
+                                                      unawaited(
+                                                        _crop(r, add: false),
+                                                      );
+                                                    }
+                                                    if (action == 'add') {
+                                                      unawaited(
+                                                        _crop(r, add: true),
+                                                      );
+                                                    }
+                                                  },
+                                                  itemBuilder: (_) => [
+                                                    if (!r.blocked &&
+                                                        !r.confirmed)
+                                                      const PopupMenuItem(
+                                                        value: 'improve',
+                                                        child: Text(
+                                                          'Cải thiện ảnh',
+                                                        ),
+                                                      ),
+                                                    if (r
+                                                            .review
+                                                            ?.isAdjustment !=
+                                                        true) ...[
+                                                      if (!r.parentOfCrops) ...[
+                                                        const PopupMenuItem(
+                                                          value: 'split',
+                                                          child: Text(
+                                                            'Tách hóa đơn tự động',
+                                                          ),
+                                                        ),
+                                                        const PopupMenuItem(
+                                                          value: 'divider',
+                                                          child: Text(
+                                                            'Chia nhanh 2 tờ',
+                                                          ),
+                                                        ),
+                                                        const PopupMenuItem(
+                                                          value: 'crop',
+                                                          child: Text(
+                                                            'Cắt / xoay',
+                                                          ),
+                                                        ),
+                                                      ],
+                                                      if (_rows.length <
+                                                          batchReceiptLimit)
+                                                        const PopupMenuItem(
+                                                          value: 'add',
+                                                          child: Text(
+                                                            'Cắt thêm tờ',
+                                                          ),
+                                                        ),
+                                                    ],
+                                                    const PopupMenuItem(
+                                                      value: 'remove',
+                                                      child: Text(
+                                                        'Bỏ khỏi danh sách',
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                            ],
+                                          ),
+                                          if (canEdit) ...[
+                                            const SizedBox(height: 8),
+                                            if (!r.blocked)
+                                              Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: r.confirmed
+                                                        ? OutlinedButton.icon(
+                                                            onPressed: () =>
+                                                                _edit(r),
+                                                            icon: const Icon(
+                                                              Icons
+                                                                  .edit_outlined,
+                                                            ),
+                                                            label: const Text(
+                                                              'Sửa thông tin',
+                                                            ),
+                                                          )
+                                                        : FilledButton.tonalIcon(
+                                                            onPressed: () =>
+                                                                _edit(r),
+                                                            icon: const Icon(
+                                                              Icons
+                                                                  .fact_check_outlined,
+                                                            ),
+                                                            label: const Text(
+                                                              'Đối chiếu',
+                                                            ),
+                                                          ),
+                                                  ),
+                                                  if (!r.confirmed &&
+                                                      r.review?.suggestedAmount !=
+                                                          null &&
+                                                      r.error == null) ...[
+                                                    const SizedBox(width: 6),
+                                                    TextButton.icon(
+                                                      onPressed: () => setState(
+                                                        () =>
+                                                            r.confirmed = true,
+                                                      ),
+                                                      icon: const Icon(
+                                                        Icons.check,
+                                                      ),
+                                                      label: const Text('Đúng'),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            if (r.blocked &&
+                                                !r.parentOfCrops &&
+                                                r.review?.isAdjustment != true)
+                                              SizedBox(
+                                                width: double.infinity,
+                                                child: FilledButton.tonalIcon(
+                                                  onPressed: () => _split(r),
+                                                  icon: const Icon(
+                                                    Icons.content_cut,
+                                                  ),
+                                                  label: const Text(
+                                                    'Tách hóa đơn',
+                                                  ),
+                                                ),
+                                              ),
+                                            if (r.parentOfCrops &&
+                                                _rows.length <
+                                                    batchReceiptLimit)
+                                              SizedBox(
+                                                width: double.infinity,
+                                                child: OutlinedButton.icon(
+                                                  onPressed: () =>
+                                                      _crop(r, add: true),
+                                                  icon: const Icon(Icons.add),
+                                                  label: const Text(
+                                                    'Cắt thêm tờ',
+                                                  ),
+                                                ),
+                                              ),
+                                            const SizedBox(height: 8),
+                                            DropdownButtonFormField<String>(
+                                              key: ValueKey(
+                                                'wallet-${r.id}-${r.wallet}-${ids.contains(r.wallet)}',
+                                              ),
+                                              initialValue:
+                                                  ids.contains(r.wallet)
+                                                  ? r.wallet
+                                                  : '',
+                                              isExpanded: true,
+                                              decoration: const InputDecoration(
+                                                labelText:
+                                                    'Ví riêng (tùy chọn)',
+                                              ),
+                                              items: [
+                                                const DropdownMenuItem(
+                                                  value: '',
+                                                  child: Text('Dùng ví chung'),
+                                                ),
+                                                ...walletItems(),
+                                              ],
+                                              onChanged: (v) => setState(
+                                                () => r.wallet = v == ''
+                                                    ? null
+                                                    : v,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            const SizedBox(height: 12),
+                          ],
+                        ),
+                      ),
+                      SafeArea(
+                        top: false,
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            border: Border(
+                              top: BorderSide(color: colors.outlineVariant),
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (blockForFunds)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Semantics(
+                                    liveRegion: true,
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.error_outline,
+                                          color: colors.error,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            shortages.length == 1
+                                                ? '${walletNames[shortages.first.walletId] ?? 'Ví'} thiếu ${_money(shortages.first.missing)}. Đổi ví hoặc bỏ bớt hóa đơn.'
+                                                : '${shortages.length} ví không đủ số dư. Xem chi tiết ở phần chọn ví.',
+                                            maxLines: 3,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.bodyMedium
+                                                ?.copyWith(
+                                                  color: colors.error,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              else if (!_locked && _rows.isNotEmpty && !canSave)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text(
+                                    'Đối chiếu từng tờ, chọn ví và bỏ ảnh nguồn đã tách.',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ),
+                              if (_allSaved)
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton(
+                                    onPressed: _exit,
+                                    child: const Text('Hoàn tất'),
+                                  ),
+                                )
+                              else
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton.icon(
+                                    onPressed: canSave
+                                        ? () => _save(walletNames)
+                                        : null,
+                                    icon: Icon(
+                                      blockForFunds
+                                          ? Icons.lock_outline
+                                          : Icons.check_circle_outline,
+                                    ),
+                                    label: Text(saveLabel),
+                                  ),
+                                ),
                             ],
                           ),
                         ),
                       ),
-                      if (_message != null)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Text(_message!),
-                        ),
-                      if (_locked && !_allSaved)
-                        const Text(
-                          'Đang lưu dở hoặc chưa xác minh được. Chỉ thử lại trong phiên này; không quét lại những tờ đã lưu.',
-                        ),
-                      if (snapshot.hasError)
-                        const Text('Không tải được ví. Kiểm tra kết nối.'),
-                      DropdownButtonFormField<String>(
-                        key: ValueKey(
-                          'common-${ids.contains(_commonWallet) ? _commonWallet : ''}',
-                        ),
-                        initialValue: ids.contains(_commonWallet)
-                            ? _commonWallet
-                            : null,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Ví thanh toán chung',
-                        ),
-                        items: walletItems(),
-                        onChanged: canEdit
-                            ? (v) => setState(() => _commonWallet = v)
-                            : null,
-                      ),
-                      if (canEdit &&
-                          _rows.any(
-                            (r) =>
-                                !r.confirmed &&
-                                !r.blocked &&
-                                r.error == null &&
-                                r.review?.suggestedAmount != null,
-                          ))
-                        OutlinedButton.icon(
-                          onPressed: _confirmSuggestions,
-                          icon: const Icon(Icons.fact_check_outlined),
-                          label: const Text('Đối chiếu nhanh các đề xuất'),
-                        ),
-                      const SizedBox(height: 10),
-                      for (var i = 0; i < _rows.length; i++)
-                        Builder(
-                          builder: (context) {
-                            final r = _rows[i];
-                            return Card(
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        GestureDetector(
-                                          onTap: () => _zoom(context, r.path),
-                                          child: Image.file(
-                                            File(r.path),
-                                            width: 64,
-                                            height: 90,
-                                            fit: BoxFit.contain,
-                                            cacheWidth: 200,
-                                            errorBuilder: (_, _, _) =>
-                                                const Icon(
-                                                  Icons.broken_image_outlined,
-                                                ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                'Hóa đơn ${i + 1}${r.region ? ' · Vùng cắt' : ''}',
-                                                style: Theme.of(context)
-                                                    .textTheme
-                                                    .labelMedium,
-                                              ),
-                                              Text(
-                                                r.merchant.isEmpty
-                                                    ? 'Chưa rõ cửa hàng'
-                                                    : r.merchant,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                              Text(
-                                                r.amount == null
-                                                    ? 'Chưa xác định số tiền'
-                                                    : _money(r.amount!),
-                                                style: Theme.of(context)
-                                                    .textTheme
-                                                    .titleLarge,
-                                              ),
-                                              Text(
-                                                '${catalog.label(r.category)}${r.date == null ? '' : ' · ${formatReceiptDate(r.date!)}'}',
-                                              ),
-                                              Text(
-                                                r.saved
-                                                    ? 'Đã lưu'
-                                                    : r.parentOfCrops
-                                                    ? 'Ảnh nguồn đã cắt: bỏ khỏi danh sách trước khi lưu'
-                                                    : r.blocked
-                                                    ? (r.review?.isAdjustment ==
-                                                              true
-                                                          ? 'Hóa đơn điều chỉnh giảm – không lưu khoản chi'
-                                                          : 'Nhiều hóa đơn – cần tách riêng')
-                                                    : r.confirmed
-                                                    ? 'Đã đối chiếu'
-                                                    : 'Cần đối chiếu',
-                                              ),
-                                              if (r.error != null)
-                                                Text(r.error!),
-                                            ],
-                                          ),
-                                        ),
-                                        if (canEdit)
-                                          IconButton(
-                                            tooltip: 'Bỏ khỏi danh sách',
-                                            icon: const Icon(Icons.close),
-                                            onPressed: () => setState(() {
-                                              _pickedPaths.remove(r.path);
-                                              _rows.remove(r);
-                                            }),
-                                          ),
-                                      ],
-                                    ),
-                                    if (canEdit) ...[
-                                      Wrap(
-                                        spacing: 4,
-                                        children: [
-                                          if (!r.blocked &&
-                                              !r.confirmed &&
-                                              r.review?.suggestedAmount !=
-                                                  null &&
-                                              r.error == null)
-                                            TextButton.icon(
-                                              onPressed: () => setState(
-                                                () => r.confirmed = true,
-                                              ),
-                                              icon: const Icon(Icons.check),
-                                              label: const Text(
-                                                'Thông tin đúng',
-                                              ),
-                                            ),
-                                          if (!r.blocked)
-                                            TextButton.icon(
-                                              onPressed: () => _edit(r),
-                                              icon: const Icon(
-                                                Icons.edit_outlined,
-                                              ),
-                                              label: Text(
-                                                r.confirmed
-                                                    ? 'Sửa'
-                                                    : 'Đối chiếu',
-                                              ),
-                                            ),
-                                          if (!r.blocked && !r.confirmed)
-                                            TextButton(
-                                              onPressed: () => _improve(r),
-                                              child: const Text(
-                                                'Cải thiện ảnh',
-                                              ),
-                                            ),
-                                          if (r.review?.isAdjustment !=
-                                              true) ...[
-                                            if (!r.parentOfCrops) ...[
-                                              TextButton(
-                                                onPressed: () => _split(r),
-                                                child: const Text(
-                                                  'Tách tự động',
-                                                ),
-                                              ),
-                                              TextButton(
-                                                onPressed: () =>
-                                                    _crop(r, add: false),
-                                                child: const Text('Cắt / xoay'),
-                                              ),
-                                            ],
-                                            if (_rows.length <
-                                                batchReceiptLimit)
-                                              TextButton(
-                                                onPressed: () =>
-                                                    _crop(r, add: true),
-                                                child: const Text(
-                                                  'Cắt thêm tờ',
-                                                ),
-                                              ),
-                                          ],
-                                        ],
-                                      ),
-                                      DropdownButtonFormField<String>(
-                                        key: ValueKey(
-                                          'wallet-${r.id}-${r.wallet}-${ids.contains(r.wallet)}',
-                                        ),
-                                        initialValue: ids.contains(r.wallet)
-                                            ? r.wallet
-                                            : '',
-                                        isExpanded: true,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Ví riêng (tùy chọn)',
-                                        ),
-                                        items: [
-                                          const DropdownMenuItem(
-                                            value: '',
-                                            child: Text('Dùng ví chung'),
-                                          ),
-                                          ...walletItems(),
-                                        ],
-                                        onChanged: (v) => setState(
-                                          () => r.wallet = v == '' ? null : v,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      const SizedBox(height: 12),
-                      FilledButton.icon(
-                        onPressed: canSave ? () => _save(walletNames) : null,
-                        icon: const Icon(Icons.check_circle_outline),
-                        label: Text(
-                          _locked
-                              ? (_allSaved
-                                    ? 'Đã lưu tất cả'
-                                    : 'Kiểm tra và lưu tiếp')
-                              : 'Xác nhận lưu ${_rows.length} giao dịch',
-                        ),
-                      ),
-                      if (_allSaved)
-                        OutlinedButton(
-                          onPressed: _exit,
-                          child: const Text('Hoàn tất'),
-                        ),
-                      if (!_locked && _rows.isNotEmpty && !canSave)
-                        const Text(
-                          'Đối chiếu từng tờ, chọn ví đang dùng và bỏ ảnh nguồn đã tách trước khi lưu.',
-                        ),
-                      const SizedBox(height: 16),
                     ],
                   );
                 },

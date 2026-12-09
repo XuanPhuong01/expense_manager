@@ -83,3 +83,30 @@ bool batchPossibleDuplicate(BatchReceiptDraft a, BatchReceiptDraft b) {
   }
   return true;
 }
+
+/// A shortage is evaluated per wallet, never against the combined balance.
+class BatchWalletShortage {
+  const BatchWalletShortage(this.walletId, this.balance, this.requiredAmount);
+  final String walletId;
+  final int balance, requiredAmount;
+  int get missing => requiredAmount - balance;
+
+  String describe(String name) =>
+      '$name: cần ${formatReceiptMoney(requiredAmount)} đ, '
+      'hiện có ${formatReceiptMoney(balance)} đ, thiếu ${formatReceiptMoney(missing)} đ.';
+}
+
+/// Unknown balances are not treated as zero; server preflight handles them.
+List<BatchWalletShortage> batchWalletShortages(
+  Map<String, int> totals,
+  Map<String, int> balances,
+) {
+  final result = <BatchWalletShortage>[];
+  for (final entry in totals.entries) {
+    final balance = balances[entry.key];
+    if (balance != null && entry.value > 0 && balance < entry.value) {
+      result.add(BatchWalletShortage(entry.key, balance, entry.value));
+    }
+  }
+  return result;
+}
