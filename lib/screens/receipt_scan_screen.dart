@@ -14,6 +14,9 @@ import '../utils/receipt_parser.dart';
 import '../utils/receipt_details.dart';
 import '../utils/receipt_image_enhancer.dart';
 import 'receipt_crop_screen.dart';
+import 'receipt_advanced_screen.dart';
+import '../utils/receipt_advanced_image.dart';
+import '../utils/receipt_advanced_pixels.dart';
 
 /// Du lieu OCR tra ve cho man hinh them giao dich (chua tu luu Firebase).
 class ReceiptScanResult {
@@ -359,7 +362,123 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
 
   // Optional retry on the current single receipt, without losing the old result
   // on a decoding/OCR failure. Never reuse data from a known multi-document image.
-  Future<void> _enhanceAndRecognize() async {
+  // One optional retry in the existing OCR flow. The original image is kept.
+  Future<String> _prepareReceiptRetry(
+    String path,
+    ReceiptFilter? filter,
+  ) async {
+    if (filter == null) {
+      return enhanceReceiptImage(path);
+    }
+    final source = await readReceiptGray(path);
+    final processed = await processReceiptGray(source, filter, null);
+    final output =
+        '${Directory.systemTemp.path}${Platform.pathSeparator}expense_receipt_retry_${DateTime.now().microsecondsSinceEpoch}.png';
+    try {
+      await writeReceiptGray(processed, output);
+      return output;
+    } catch (_) {
+      try {
+        await File(output).delete();
+      } catch (_) {
+        // Best effort cleanup.
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _showReceiptImageTools() async {
+    if (_isProcessing || (_review?.isAdjustment ?? false)) {
+      return;
+    }
+    final multi = _review?.multipleReceipts ?? false;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'Công cụ ảnh hóa đơn',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.crop_rotate),
+                title: Text(
+                  multi ? 'Cắt riêng một hóa đơn' : 'Cắt hoặc xoay ảnh',
+                ),
+                onTap: () => Navigator.pop(sheetContext, 'crop'),
+              ),
+              if (!multi) ...[
+                ListTile(
+                  leading: const Icon(Icons.blur_off),
+                  title: const Text('Giảm nhiễu hạt'),
+                  subtitle: const Text('Ảnh có nhiều chấm nhiễu'),
+                  onTap: () => Navigator.pop(sheetContext, 'median'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.edit_outlined),
+                  title: const Text('Làm rõ chữ hơi mờ'),
+                  subtitle: const Text('Không phục hồi được chữ nhòe nặng'),
+                  onTap: () => Navigator.pop(sheetContext, 'sharpen'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.auto_fix_high),
+                  title: const Text('Kết hợp làm rõ và giảm nhiễu'),
+                  onTap: () => Navigator.pop(sheetContext, 'combined'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.tonality),
+                  title: const Text('Tăng tương phản toàn ảnh'),
+                  subtitle: const Text('Cách xử lý của phiên bản trước'),
+                  onTap: () => Navigator.pop(sheetContext, 'global'),
+                ),
+              ],
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.tune),
+                title: const Text('Chỉnh phối cảnh / tìm vùng / thử nghiệm'),
+                subtitle: const Text(
+                  'Chọn bốn góc, tách vùng và so sánh kỹ thuật',
+                ),
+                onTap: () => Navigator.pop(sheetContext, 'advanced'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null || _isProcessing) {
+      return;
+    }
+    switch (choice) {
+      case 'crop':
+        await _cropReceipt();
+        break;
+      case 'median':
+        await _enhanceAndRecognize(filter: ReceiptFilter.median);
+        break;
+      case 'sharpen':
+        await _enhanceAndRecognize(filter: ReceiptFilter.sharpen);
+        break;
+      case 'combined':
+        await _enhanceAndRecognize(filter: ReceiptFilter.combined);
+        break;
+      case 'global':
+        await _enhanceAndRecognize();
+        break;
+      case 'advanced':
+        await _openAdvancedReceipt();
+        break;
+    }
+  }
+
+  Future<void> _enhanceAndRecognize({ReceiptFilter? filter}) async {
     final path = _imagePath;
     final prior = _review;
     if (path == null ||
@@ -372,7 +491,7 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
     String? enhancedPath;
     var retained = false;
     try {
-      enhancedPath = await enhanceReceiptImage(path);
+      enhancedPath = await _prepareReceiptRetry(path, filter);
       if (!mounted) {
         return;
       }
@@ -385,6 +504,48 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
       final next = const ReceiptReviewParser().analyze(
         _receiptLines(recognized),
       );
+      // Do not replace a usable old total with a weaker advanced retry.
+      // Adjustment/multiple-receipt warnings still flow through the old safety path.
+      if (filter != null && !next.isAdjustment && !next.multipleReceipts) {
+        final oldAmount = _amountValue;
+        final newAmount = next.suggestedAmount;
+        if (oldAmount != null &&
+            newAmount == null &&
+            !next.options.any((option) => option.amount == oldAmount)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Lần quét mới chưa đọc lại được số tiền cũ. Đã giữ kết quả trước; hãy đối chiếu hóa đơn.',
+              ),
+            ),
+          );
+          return;
+        }
+        if (oldAmount != null && newAmount != null && oldAmount != newAmount) {
+          final useNew = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('Hai lần quét khác nhau'),
+              content: Text(
+                'Kết quả đang dùng: ${formatReceiptMoney(oldAmount)} đ\nĐề xuất mới: ${formatReceiptMoney(newAmount)} đ\nHãy đối chiếu hóa đơn. Không tự lưu giao dịch.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Giữ kết quả cũ'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('Xem kết quả mới'),
+                ),
+              ],
+            ),
+          );
+          if (!mounted || useNew != true) {
+            return;
+          }
+        }
+      }
       if (!next.isAdjustment &&
           !next.multipleReceipts &&
           next.suggestedAmount == null &&
@@ -393,7 +554,7 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Ảnh tăng tương phản chưa cho kết quả tốt hơn. Giữ kết quả trước đó.',
+              'Lần quét mới chưa cho kết quả tốt hơn. Giữ kết quả trước đó.',
             ),
           ),
         );
@@ -410,14 +571,14 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
         return;
       }
       setState(
-        () => _scanMessage = 'Đã quét ảnh tăng tương phản. $_scanMessage',
+        () => _scanMessage = 'Đã cải thiện ảnh và quét lại. $_scanMessage',
       );
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Không thể tăng tương phản hoặc quét lại. Hãy thử cắt vùng chữ hoặc chọn ảnh rõ hơn.',
+              'Không thể cải thiện ảnh hoặc quét lại. Hãy thử cắt vùng chữ hoặc chọn ảnh rõ hơn.',
             ),
           ),
         );
@@ -431,6 +592,70 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
         }
       }
       if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  Future<void> _openAdvancedReceipt() async {
+    final path = _imagePath;
+    if (path == null || _isProcessing || (_review?.isAdjustment ?? false)) {
+      return;
+    }
+    final selection = await Navigator.of(context)
+        .push<ReceiptAdvancedSelection>(
+          MaterialPageRoute(
+            builder: (_) => ReceiptAdvancedScreen(
+              path: path,
+              sourceIsMultiple: _review?.multipleReceipts ?? false,
+              toLines: _receiptLines,
+            ),
+          ),
+        );
+    if (selection == null) {
+      return;
+    }
+    if (!mounted) {
+      try {
+        await File(selection.path).delete();
+      } catch (_) {
+        // Best effort cleanup.
+      }
+      return;
+    }
+    // Validate the selected result before the old screen state is touched.
+    final lines = _receiptLines(selection.recognized);
+    final review = const ReceiptReviewParser().analyze(lines);
+    if (review.isAdjustment || review.multipleReceipts) {
+      try {
+        await File(selection.path).delete();
+      } catch (_) {
+        // Best effort cleanup.
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Kết quả cần xử lý riêng. Giữ nguyên hóa đơn hiện tại.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    _temporaryFiles.add(selection.path);
+    setState(() => _isProcessing = true);
+    try {
+      await _recognizePath(
+        selection.path,
+        sameReceipt: selection.sameReceipt,
+        preRecognized: selection.recognized,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isProcessing = false);
+      }
     }
   }
 
@@ -782,9 +1007,18 @@ class _ReceiptScanScreenState extends State<ReceiptScanScreen> {
                         TextButton.icon(
                           onPressed: _isProcessing || blocked || multi
                               ? null
-                              : _enhanceAndRecognize,
+                              : () => _enhanceAndRecognize(
+                                  filter: ReceiptFilter.clahe,
+                                ),
                           icon: const Icon(Icons.auto_fix_high),
-                          label: const Text('Tăng tương phản / quét lại'),
+                          label: const Text('Cải thiện ảnh / quét lại'),
+                        ),
+                        TextButton.icon(
+                          onPressed: _isProcessing || blocked
+                              ? null
+                              : _showReceiptImageTools,
+                          icon: const Icon(Icons.tune),
+                          label: const Text('Công cụ ảnh'),
                         ),
                         if (_originalPath != null &&
                             _originalPath != _imagePath)
