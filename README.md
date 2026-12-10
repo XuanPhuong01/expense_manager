@@ -5,13 +5,17 @@
 ### Thiết kế và xây dựng ứng dụng di động quản lý chi tiêu cá nhân
 
 **Đồ án tốt nghiệp · Kỹ thuật phần mềm · Đại học Kỹ thuật Công nghiệp – Đại học Thái Nguyên**
-**Nguyễn Thị Xuân Phương, MSSV: K225480106054.**
+
+**Sinh viên thực hiện: Nguyễn Thị Xuân Phương**
+
+Phiên bản ứng dụng: `1.0.0+1` · Bản tích hợp kiểm thử: `c85d715` (10/12/2026)
+
 ![Flutter](https://img.shields.io/badge/Flutter-Mobile-02569B?logo=flutter&logoColor=white)
 ![Dart](https://img.shields.io/badge/Dart-3.13-0175C2?logo=dart&logoColor=white)
 ![Firebase](https://img.shields.io/badge/Firebase-Backend-FFCA28?logo=firebase&logoColor=black)
 ![Android](https://img.shields.io/badge/Android-Tested-3DDC84?logo=android&logoColor=white)
 
-[Giới thiệu](#giới-thiệu) · [Tính năng](#tính-năng) · [Giao-diện](#giao-diện) · [Kiến trúc](#kiến-trúc) · [Cài đặt](#cài-đặt) · [Kiểm thử](#kiểm-thử)
+[Giới thiệu](#giới-thiệu) · [Tính năng](#tính-năng) · [Giao diện](#giao-diện) · [Kiến trúc](#kiến-trúc) · [Cài đặt](#cài-đặt) · [Kiểm thử](#kiểm-thử)
 
 </div>
 
@@ -25,24 +29,27 @@ Expense Manager hỗ trợ người dùng cá nhân, đặc biệt là sinh viê
 
 | Nhóm chức năng | Mô tả |
 | --- | --- |
-| Xác thực | Đăng ký, đăng nhập, đăng xuất và phân tách dữ liệu theo tài khoản |
-| Quản lý ví | Ví tiền mặt, ngân hàng; số dư ban đầu, số dư hiện tại và chỉnh sửa thông tin ví |
-| Giao dịch | Thêm, sửa, xóa khoản thu/chi; phân loại, ghi chú, tìm kiếm và xem lịch sử |
-| OCR hóa đơn | Chụp/chọn ảnh, cắt, xoay, tăng tương phản; gợi ý tổng tiền, cửa hàng, ngày hóa đơn và danh mục |
-| Kiểm soát trùng lặp | Cảnh báo hóa đơn có khả năng trùng; cho phép quay lại kiểm tra hoặc xác nhận lưu |
-| Ngân sách | Hạn mức tháng theo danh mục, cảnh báo mức sử dụng và gợi ý mức chi tham khảo |
-| Thống kê | Lọc theo ví/tháng, biểu đồ ngày/tuần/tháng, bật/tắt thu và chi, xem chi tiết, so sánh cùng kỳ |
-| Báo cáo | Xuất dữ liệu thu chi theo tháng và phạm vi ví dưới dạng Excel/PDF |
+| Xác thực | Đăng ký, đăng nhập, đăng xuất; kiểm tra dữ liệu đầu vào và phân tách dữ liệu theo tài khoản |
+| Tổng quan | Tổng số dư, số dư theo nhóm ví, thu chi tháng, ngân sách, giao dịch gần đây; ẩn/hiện số tiền |
+| Quản lý ví | Ví tiền mặt, ngân hàng, ví điện tử, tiết kiệm; số dư ban đầu, chỉnh sửa thông tin, chuyển tiền, điều chỉnh số dư, lưu trữ ví và hoàn tác nghiệp vụ được hỗ trợ |
+| Giao dịch | Thêm, xem trước, sửa, xóa khoản thu/chi; tìm kiếm, lọc, ghi chú; ghi nhận giao dịch theo ngày do người dùng chọn |
+| Danh mục | Danh mục mặc định và danh mục cá nhân |
+| OCR một hóa đơn | Chụp/chọn ảnh, phóng to, cắt, xoay, cải thiện ảnh; gợi ý tổng tiền, cửa hàng, ngày hóa đơn và danh mục |
+| OCR nhiều hóa đơn | Chọn nhiều ảnh, đối chiếu từng mục hoặc nhanh, chọn ví chung/riêng, kiểm tra số dư, lưu tuần tự từng giao dịch; hỗ trợ chia ảnh theo bố cục có sẵn |
+| Kiểm soát trùng lặp | Cảnh báo khả năng trùng hóa đơn; cho phép kiểm tra lại hoặc xác nhận lưu |
+| Ngân sách | Hạn mức theo tháng và danh mục, sao chép hạn mức tháng trước, cảnh báo sắp hết/hết/vượt hạn mức, gợi ý mức chi mỗi ngày và xem khoản chi liên quan |
+| Thống kê | Lọc theo ví/tháng, biểu đồ ngày/tuần/tháng, cơ cấu chi tiêu, xem chi tiết, so sánh cùng kỳ hoặc toàn tháng |
+| Báo cáo | Xuất Excel gồm giao dịch, tổng hợp theo danh mục và theo ví; PDF gồm giao dịch và tổng hợp theo danh mục theo tháng/phạm vi ví |
 
 ## Giao diện
 
-Ảnh chụp từ Android Emulator trong quá trình kiểm thử, sử dụng dữ liệu minh họa. Các ảnh đã được cắt bỏ khung máy ảo và cửa sổ máy tính.
+Ảnh minh họa từ Android Emulator trong quá trình phát triển và kiểm thử. Một số ảnh thuộc phiên bản trước bản tích hợp cuối; giao diện hiện tại có thêm chức năng và cải tiến được mô tả ở trên.
 
 <div align="center">
 <table>
 <tr><td align="center"><b>Tổng quan</b></td><td align="center"><b>Lịch sử giao dịch</b></td><td align="center"><b>Ngân sách</b></td></tr>
 <tr><td><img src="docs/screenshots/home.png" width="240" alt="Trang chủ tổng quan" /></td><td><img src="docs/screenshots/history.png" width="240" alt="Lịch sử giao dịch" /></td><td><img src="docs/screenshots/budget.png" width="240" alt="Ngân sách theo danh mục" /></td></tr>
-<tr><td align="center"><b>Thống kê V6</b></td><td align="center"><b>Dòng tiền</b></td><td align="center"><b>Cơ cấu chi tiêu</b></td></tr>
+<tr><td align="center"><b>Thống kê thu chi</b></td><td align="center"><b>Dòng tiền</b></td><td align="center"><b>Cơ cấu chi tiêu</b></td></tr>
 <tr><td><img src="docs/screenshots/statistics.png" width="240" alt="Tổng quan thống kê" /></td><td><img src="docs/screenshots/cash-flow.png" width="240" alt="Biểu đồ dòng tiền" /></td><td><img src="docs/screenshots/categories.png" width="240" alt="Danh mục tương tác" /></td></tr>
 </table>
 </div>
@@ -97,6 +104,8 @@ lib/
 
 ### Dữ liệu Firestore
 
+Các nhóm dữ liệu cốt lõi (sơ đồ rút gọn, không liệt kê toàn bộ nghiệp vụ ví và danh mục):
+
 ```text
 users/{uid}/
 ├── wallets/{walletId}
@@ -104,15 +113,28 @@ users/{uid}/
 └── budgets/{budgetId}        # ID dạng YYYY-MM_categoryKey
 ```
 
-Các giao dịch lưu `walletId`, `type`, `amount`, `category`, `note`, `createdAt`. Ngày hóa đơn được ghi trong ghi chú, khác với thời điểm tạo giao dịch. Quy tắc Firestore kiểm tra UID sở hữu, kiểu dữ liệu và sự nhất quán khi thay đổi số dư. Bản hiện tại không cho xóa ví qua Security Rules; không chuyển ví hoặc thay đổi ngày tạo khi sửa giao dịch.
+Mô hình giao dịch gồm `walletId`, `type`, `amount`, `category`, `note` và các trường thời gian:
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `createdAt` | Thời điểm tạo giao dịch; không thay đổi khi sửa ngày ghi nhận |
+| `occurredAt` | Ngày ghi nhận dùng để phân kỳ thống kê, ngân sách và báo cáo |
+| `receiptDate` | Ngày trên hóa đơn, có thể không có và có thể khác ngày ghi nhận |
+| `effectiveDate` | Thuộc tính tính toán `occurredAt ?? createdAt`, tương thích giao dịch cũ |
+
+Firestore Security Rules kiểm soát UID sở hữu, dữ liệu hợp lệ và các ràng buộc cập nhật số dư. Giao dịch thông thường không đổi ví hay thời điểm tạo khi sửa. Thay đổi riêng ngày ghi nhận không làm thay đổi số dư hiện tại.
 
 ### Nghiệp vụ trọng tâm
 
 **Số dư:** biểu diễn khoản thu bằng giá trị dương, khoản chi bằng giá trị âm. Thêm giao dịch thì cộng giá trị có dấu; sửa thì hoàn tác giá trị cũ và áp dụng giá trị mới; xóa thì hoàn tác giá trị đã lưu. Ghi giao dịch và cập nhật số dư cùng một Firestore Transaction để tránh ghi dở dang.
 
-**OCR:** ảnh → nhận dạng văn bản → phân tích ứng viên → người dùng kiểm tra → kiểm tra khả năng trùng → lưu giao dịch. Kết quả OCR không được xem là chính xác tuyệt đối. Cảnh báo trùng là gợi ý dựa trên dữ liệu giao dịch, không phải kết luận chắc chắn.
+**OCR:** ảnh → nhận dạng văn bản → phân tích ứng viên → người dùng đối chiếu → kiểm tra khả năng trùng và số dư → lưu giao dịch. Với nhiều hóa đơn, từng mục có thể chọn ví riêng và được lưu tuần tự; không khẳng định cả lô được ghi nguyên tử. Có thể tách ảnh chứa nhiều tờ bằng bố cục và đường chia do người dùng điều chỉnh. Kết quả OCR và cảnh báo trùng chỉ là gợi ý, không chính xác tuyệt đối.
 
-**Thống kê:** tổng thu và tổng chi được tổng hợp theo kỳ và ví đã chọn. Chênh lệch thu chi không đồng nhất với số dư ví. So sánh cùng kỳ dùng khoảng thời gian tương ứng và không tính phần trăm thay đổi khi mẫu số bằng 0.
+**Thống kê:** tổng thu và tổng chi được tổng hợp theo `effectiveDate` và ví đã chọn. Chênh lệch thu chi không đồng nhất với số dư ví; số dư ban đầu không tính là thu nhập. Chức năng so sánh hỗ trợ hai chế độ:
+
+- **Cùng kỳ:** so sánh các ngày đã kết thúc và cùng độ dài trong hai tháng.
+- **Toàn tháng:** so sánh dữ liệu đã ghi nhận đến hiện tại của tháng đang diễn ra với toàn bộ tháng trước; cảnh báo khi hai kỳ có độ dài khác nhau.
+- Không tính tỷ lệ thay đổi khi giá trị kỳ trước bằng 0. Việc xem thống kê không thay đổi dữ liệu tài chính.
 
 **Ngân sách:** hạn mức được lưu riêng theo tháng/danh mục; số đã chi được tính từ giao dịch. Việc đặt hạn mức không làm thay đổi số dư ví.
 
@@ -141,24 +163,48 @@ flutter analyze
 flutter test
 ```
 
-Kết quả được ghi nhận trên môi trường phát triển ngày **30/11/2026**, tại phiên bản mã nguồn `cbc87fb`:
+Kết quả ghi nhận ngày **10/12/2026** trên nhánh `main`, commit `c85d715`:
 
 | Hạng mục | Kết quả |
 | --- | --- |
 | Flutter Analyze | No issues found! |
-| Flutter Test | 178 ca kiểm thử thành công |
-| Android Emulator | Chạy được giao diện, kiểm tra các luồng chính |
+| Flutter Test | 337/337 lượt kiểm thử thành công (bao gồm 10 test Statistics V2) |
+| Firestore Emulator | 55/55 lượt kiểm thử thành công trong lần kiểm thử bảo mật trước khi tích hợp cuối |
+| Android Emulator | Đã kiểm tra các luồng chính trên máy ảo Android API 37 |
+| Git | Nhánh main đã hợp nhất và đồng bộ với origin/main |
 
-Đây là kết quả kiểm thử tại thời điểm ghi nhận, không phải trạng thái CI tự động. Số lượng test không phải tỷ lệ chính xác OCR hoặc tỷ lệ bao phủ mã nguồn.
+### Một số trường hợp kiểm thử thực tế
 
-Một số tình huống thực tế đã đối chiếu: nhận dạng tổng tiền 225.000đ của hóa đơn VINH NGUYEN RES, chọn ứng viên 416.147đ của hóa đơn Co.opmart, cảnh báo trùng và quay lại không ghi thêm giao dịch, cập nhật số dư sau khoản thu, thống kê cùng kỳ không có giao dịch tháng trước.
+| Tình huống | Kết quả quan sát |
+| --- | --- |
+| Tạo tài khoản mới | Không hiển thị ví, giao dịch hoặc ngân sách của tài khoản cũ trên giao diện |
+| Sửa khoản chi từ 72.000đ thành 50.000đ | Tổng số dư tăng 22.000đ |
+| Xóa khoản chi 50.000đ | Tổng số dư tăng thêm 50.000đ |
+| Đổi ngày ghi nhận khoản chi 80.000đ từ tháng 12 sang tháng 11 | Chi tiêu tháng 12 giảm, tháng 11 tăng tương ứng; số dư không đổi |
+| Quét hóa đơn LIKE CAFE | Đối chiếu tổng tiền 540.000đ, lưu giao dịch và cập nhật số dư |
+| Quét nhiều ảnh | Đã kiểm tra lưu 5 giao dịch, phân bổ theo ví và cảnh báo thiếu số dư |
+| Tách ảnh hai hóa đơn trên/dưới | Đã kiểm tra tách và lưu hai khoản 104.500đ và 216.000đ |
+| So sánh cùng kỳ và toàn tháng | Số liệu kiểm thử tất cả ví khớp phép tính; đã kiểm tra ví Momo tháng 11 khi kỳ trước không có dữ liệu |
+| Xuất Excel và PDF | Đối chiếu báo cáo tháng 11 và tháng 12 với số liệu giao dịch và thống kê |
+
+Đây là kết quả tại thời điểm ghi nhận, không phải trạng thái CI tự động. Số lượng test không phải độ chính xác OCR, độ bao phủ mã nguồn hay chứng nhận bảo mật tuyệt đối. Các số liệu ví và hóa đơn dùng cho kiểm thử, không phải dữ liệu tài chính thật được xác minh độc lập.
+
+### Đóng gói APK
+
+Sau khi cấu hình Firebase cho môi trường thích hợp và kiểm tra cấu hình ký Android:
+
+```bash
+flutter build apk --release
+```
+
+Nếu build thành công, file mặc định nằm tại `build/app/outputs/flutter-apk/app-release.apk`. Cần cài đặt và kiểm thử bản release trước khi phân phối; hiện chưa xác nhận kết quả build/cài đặt bản APK cuối.
 
 ## Hạn chế và hướng phát triển
 
-- OCR phụ thuộc chất lượng ảnh, cách bố trí hóa đơn và kết quả nhận dạng; cần tập dữ liệu đánh giá lớn hơn.
-- Cần mở rộng kiểm thử trên thiết bị Android thực tế và đo hiệu năng ở chế độ profile/release.
-- Cần kiểm thử thêm các tình huống mạng yếu, so sánh hai kỳ có dữ liệu và quy trình xuất báo cáo.
-- Có thể cải thiện trải nghiệm quản lý ngân sách và bố cục báo cáo trong các phiên bản sau.
+- OCR phụ thuộc chất lượng ảnh, ngôn ngữ, bố cục và độ rõ của hóa đơn; cần đối chiếu trước khi lưu và mở rộng tập dữ liệu đánh giá.
+- Hỗ trợ quét nhiều ảnh riêng và tách ảnh theo bố cục định sẵn. Nhận diện tự động số tờ và tách chính xác ba, bốn hóa đơn hoặc hóa đơn chồng lấn chưa ổn định; đây là hướng cải tiến, không cam kết xử lý thành công mọi bố cục.
+- Cần kiểm thử thêm trên thiết bị Android thật, đo hiệu năng ở chế độ profile/release và đánh giá tình huống mạng yếu hoặc mất kết nối.
+- Có thể tiếp tục cải thiện gợi ý danh mục, xử lý ảnh, khả năng phát hiện trùng, phân tích xu hướng và trình bày báo cáo.
 
 ## Tài liệu tham khảo
 
