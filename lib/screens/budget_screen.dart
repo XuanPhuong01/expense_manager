@@ -1,3 +1,4 @@
+import '../utils/transaction_dates.dart';
 import '../models/category_model.dart';
 import '../widgets/category_scope.dart';
 import 'category_management_screen.dart';
@@ -324,10 +325,11 @@ class _BudgetScreenState extends State<BudgetScreen> {
                   category.key;
         }).toList()..sort(
           (a, b) =>
-              ((b.data()['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ??
+              (transactionEffectiveTimestamp(b.data())
+                          ?.millisecondsSinceEpoch ??
                       0)
                   .compareTo(
-                    (a.data()['createdAt'] as Timestamp?)
+                    transactionEffectiveTimestamp(a.data())
                             ?.millisecondsSinceEpoch ??
                         0,
                   ),
@@ -466,8 +468,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                           itemBuilder: (context, index) {
                             final doc = matches[index];
                             final data = doc.data();
-                            final date = (data['createdAt'] as Timestamp?)
-                                ?.toDate();
+                            final date = transactionEffectiveDate(data);
                             final note = data['note'] as String? ?? '';
                             return ListTile(
                               leading: Icon(category.icon, color: _blue),
@@ -582,8 +583,16 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 return _loadState();
               }
 
+              final monthStart = DateTime(_month.year, _month.month);
+              final monthEnd = DateTime(_month.year, _month.month + 1);
+              final monthDocs = transactionsSnapshot.data!.docs
+                  .where(
+                    (doc) =>
+                        transactionInPeriod(doc.data(), monthStart, monthEnd),
+                  )
+                  .toList();
               final spending = <String, int>{};
-              for (final doc in transactionsSnapshot.data!.docs) {
+              for (final doc in monthDocs) {
                 final data = doc.data();
                 if (data['type'] != 'expense' || data['amount'] is! num) {
                   continue;
@@ -839,7 +848,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                       today: today,
                       onDetails: () => _showExpenses(
                         category,
-                        transactionsSnapshot.data!.docs,
+                        monthDocs,
                         limits[category.key],
                       ),
                     ),

@@ -1,3 +1,4 @@
+import '../utils/transaction_dates.dart';
 import '../widgets/draft_exit_guard.dart';
 import 'category_management_screen.dart';
 import '../widgets/category_scope.dart';
@@ -78,6 +79,21 @@ class _TransactionScreenState extends State<TransactionScreen> {
   }
 
   DateTime? _receiptDate;
+  DateTime? _occurredAt;
+  DateTime get _effectiveDay => _occurredAt ?? transactionDay(DateTime.now());
+  Future<void> _pickOccurrence() async {
+    final now = transactionDay(DateTime.now());
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: _effectiveDay,
+      firstDate: DateTime(1900),
+      lastDate: now,
+    );
+    if (mounted && selected != null) {
+      setState(() => _occurredAt = selected);
+    }
+  }
+
   String? _lastAutoNote;
   bool _fromReceipt = false;
   String? _receiptMerchant;
@@ -187,8 +203,9 @@ class _TransactionScreenState extends State<TransactionScreen> {
     final label = CategoryScope.of(context).label(category);
     final note = _noteForSave;
     final now = DateTime.now();
-    final start = DateTime(now.year, now.month);
-    final end = DateTime(now.year, now.month + 1);
+    final chosenDay = _effectiveDay;
+    final start = DateTime(chosenDay.year, chosenDay.month);
+    final end = DateTime(chosenDay.year, chosenDay.month + 1);
     final ref = FirebaseFirestore.instance.collection('users').doc(uid);
     const options = GetOptions(source: Source.server);
     const timeout = Duration(seconds: 8);
@@ -220,7 +237,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
           final key = CategoryCatalog.budgetKey(category);
           final budget = await ref
               .collection('budgets')
-              .doc('${BudgetService.monthKey(now)}_$key')
+              .doc('${BudgetService.monthKey(chosenDay)}_$key')
               .get(options)
               .timeout(timeout);
           if (budget.metadata.isFromCache || budget.metadata.hasPendingWrites) {
@@ -235,7 +252,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
                   'createdAt',
                   isGreaterThanOrEqualTo: Timestamp.fromDate(start),
                 )
-                .where('createdAt', isLessThan: Timestamp.fromDate(end))
                 .get(options)
                 .timeout(timeout);
             if (month.metadata.isFromCache || month.metadata.hasPendingWrites) {
@@ -244,7 +260,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
             var runningTotal = 0;
             for (final doc in month.docs) {
               final data = doc.data();
-              if (data['type'] == 'expense' &&
+              if (transactionInPeriod(data, start, end) &&
+                  data['type'] == 'expense' &&
                   CategoryCatalog.budgetKey(
                         data['category'] as String? ?? '',
                       ) ==
@@ -297,6 +314,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
                   ),
                   const SizedBox(height: 12),
                   Text('Ví: ${walletData?['name'] ?? _walletName ?? 'Ví'}'),
+                  Text('Ngày ghi nhận: ${formatReceiptDate(chosenDay)}'),
                   Text('Số dư hiện tại: ${money(impact.balance)}'),
                   Text(
                     'Số dư dự kiến: ${money(impact.nextBalance)}',
@@ -310,7 +328,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
                   if (isExpense) ...[
                     const Divider(height: 24),
                     Text(
-                      'Ngân sách ${now.month}/${now.year}',
+                      'Ngân sách ${chosenDay.month}/${chosenDay.year}',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     if (!budgetAvailable)
@@ -337,7 +355,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
                         insights: BudgetInsights.calculate(
                           limit: budgetLimit,
                           spent: impact.nextSpending!,
-                          month: now,
+                          month: chosenDay,
                           today: now,
                         ),
                         label: 'Sau khi lưu, gợi ý chi thêm',
@@ -510,6 +528,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
     final note = _noteForSave;
     final receiptDate = _receiptDate;
     final merchant = _receiptMerchant;
+    final recordedDay = _effectiveDay;
     final checkReceipt = _fromReceipt && type == 'expense';
     FocusScope.of(context).unfocus();
     setState(() {
@@ -540,6 +559,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
         amount: amount,
         category: category,
         note: note,
+        occurredAt: recordedDay,
+        receiptDate: receiptDate,
       );
 
       if (!mounted) {
@@ -592,11 +613,13 @@ class _TransactionScreenState extends State<TransactionScreen> {
     final categoryAvailable = catalog.choices(_type).contains(_category);
 
     return DraftExitGuard(
-      dirty: EntryInput.hasDraft(
-        amount: _amountController.text,
-        note: _noteController.text,
-        fromReceipt: _fromReceipt,
-      ),
+      dirty:
+          _occurredAt != null ||
+          EntryInput.hasDraft(
+            amount: _amountController.text,
+            note: _noteController.text,
+            fromReceipt: _fromReceipt,
+          ),
       busy: _isSaving || _isPreviewing || _isScanning,
       child: Scaffold(
         backgroundColor: AppColors.background,
@@ -752,17 +775,35 @@ class _TransactionScreenState extends State<TransactionScreen> {
 
                       // Chọn ví từ Firestore
                       StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                        key: const ValueKey('transaction-wallet-stream'),
                         stream: _walletStream ??= wallets.snapshots(
                           includeMetadataChanges: true,
                         ),
                         builder: (context, snapshot) {
                           _walletReady = snapshot.hasData && !snapshot.hasError;
-                          if (snapshot.hasError) {
-                            return const Text('Không thể tải ví');
-                          }
-
-                          if (!snapshot.hasData) {
-                            return const LinearProgressIndicator();
+                          if (snapshot.hasError || !snapshot.hasData) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (snapshot.hasError)
+                                  const Text('Không thể tải ví')
+                                else ...[
+                                  const LinearProgressIndicator(),
+                                  const SizedBox(height: 8),
+                                  const Text('Đang tải danh sách ví...'),
+                                ],
+                                TextButton.icon(
+                                  onPressed: () => setState(() {
+                                    _walletReady = false;
+                                    _walletStream = wallets.snapshots(
+                                      includeMetadataChanges: true,
+                                    );
+                                  }),
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('Tải lại danh sách ví'),
+                                ),
+                              ],
+                            );
                           }
 
                           final docs = snapshot.data!.docs
@@ -934,7 +975,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
                             'Ngày hóa đơn: ${formatReceiptDate(_receiptDate!)}',
                           ),
                           subtitle: const Text(
-                            'Lưu trong ghi chú; không đổi ngày tạo giao dịch.',
+                            'Ngày trên chứng từ; có thể khác ngày ghi nhận.',
                           ),
                           trailing: IconButton(
                             tooltip: 'Bỏ ngày hóa đơn',
@@ -947,6 +988,31 @@ class _TransactionScreenState extends State<TransactionScreen> {
                         const SizedBox(height: 8),
                       ],
                       // Ghi chú
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.event_outlined),
+                        title: Text(
+                          'Ngày ghi nhận: ${formatReceiptDate(_effectiveDay)}',
+                        ),
+                        subtitle: const Text(
+                          'Thống kê và ngân sách tính theo ngày này.',
+                        ),
+                        trailing: const Icon(Icons.edit_calendar_outlined),
+                        onTap: _pickOccurrence,
+                      ),
+                      if (_receiptDate != null &&
+                          !_receiptDate!.isAfter(
+                            transactionDay(DateTime.now()),
+                          ))
+                        TextButton.icon(
+                          onPressed: () => setState(
+                            () => _occurredAt = transactionDay(_receiptDate!),
+                          ),
+                          icon: const Icon(Icons.event_available),
+                          label: const Text(
+                            'Dùng ngày hóa đơn làm ngày ghi nhận',
+                          ),
+                        ),
                       TextFormField(
                         controller: _noteController,
                         onChanged: (_) => setState(() {}),

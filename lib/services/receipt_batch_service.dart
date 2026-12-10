@@ -1,3 +1,5 @@
+import '../utils/transaction_dates.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -180,6 +182,9 @@ class ReceiptBatchService {
         'category': row.category,
         'note': row.note,
         'createdAt': FieldValue.serverTimestamp(),
+        if (row.occurredAt != null)
+          'occurredAt': transactionDayTimestamp(row.occurredAt!),
+        if (row.date != null) 'receiptDate': transactionDayTimestamp(row.date!),
       });
       tx.update(wallet, {
         'balance': balance - row.amount,

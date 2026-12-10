@@ -1,9 +1,11 @@
+import '../utils/transaction_dates.dart';
 import '../widgets/draft_exit_guard.dart';
 import 'category_management_screen.dart';
 import '../widgets/category_scope.dart';
 import '../theme/app_theme.dart';
 
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../utils/receipt_details.dart';
 import 'receipt_scan_screen.dart' show ReceiptMoneyFormatter;
@@ -31,6 +33,31 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
   late String _type;
   late String _category;
   bool _saving = false;
+  DateTime? _changedDay;
+  DateTime get _effectiveDay =>
+      _changedDay ??
+      transactionEffectiveDate(widget.initialData) ??
+      DateTime.now();
+  Future<void> _pickOccurrence() async {
+    final today = transactionDay(DateTime.now());
+    final current = transactionDay(_effectiveDay);
+    final created = widget.initialData['createdAt'];
+    final latest = created is Timestamp
+        ? transactionDay(created.toDate())
+        : today;
+    final last = latest.isAfter(today) || latest.year < 1900 ? today : latest;
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: current.isAfter(last) || current.year < 1900
+          ? last
+          : current,
+      firstDate: DateTime(1900),
+      lastDate: last,
+    );
+    if (mounted && selected != null) {
+      setState(() => _changedDay = selected);
+    }
+  }
 
   @override
   void initState() {
@@ -69,6 +96,7 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
         amount: amount,
         category: _category,
         note: _noteController.text,
+        occurredAt: _changedDay,
       );
       if (!mounted) return;
       Navigator.of(context).pop(true);
@@ -93,6 +121,7 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
 
     final original = widget.initialData;
     final dirty =
+        _changedDay != null ||
         _type != (original['type'] == 'income' ? 'income' : 'expense') ||
         _category !=
             ((original['category'] as String?) ??
@@ -208,6 +237,18 @@ class _EditTransactionScreenState extends State<EditTransactionScreen> {
                       ),
                     ),
                     const SizedBox(height: 16),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.event_outlined),
+                      title: Text(
+                        'Ngày ghi nhận: ${formatReceiptDate(_effectiveDay)}',
+                      ),
+                      subtitle: const Text(
+                        'Thay đổi ngày sẽ chuyển khoản thu/chi sang kỳ tương ứng.',
+                      ),
+                      trailing: const Icon(Icons.edit_calendar_outlined),
+                      onTap: _saving ? null : _pickOccurrence,
+                    ),
                     TextFormField(
                       controller: _noteController,
                       onChanged: (_) => setState(() {}),

@@ -130,10 +130,7 @@ service cloud.firestore {
     }
 
     function validTransactionFields(data) {
-      return data.keys().hasOnly([
-          'walletId', 'type', 'amount',
-          'category', 'note', 'createdAt'
-        ])
+      return data.keys().hasOnly(['walletId', 'type', 'amount', 'category', 'note', 'createdAt', 'occurredAt', 'receiptDate'])
         && data.keys().hasAll([
           'walletId', 'type', 'amount',
           'category', 'note', 'createdAt'
@@ -148,7 +145,9 @@ service cloud.firestore {
         && data.category.size() <= 40
         && data.note is string
         && data.note.size() <= 200
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && (!('occurredAt' in data) || (data.occurredAt is timestamp && data.occurredAt <= data.createdAt && data.occurredAt <= request.time))
+        && (!('receiptDate' in data) || (data.receiptDate is timestamp && data.receiptDate <= request.time));
     }
 
     function validTransaction(data) {
@@ -299,6 +298,8 @@ service cloud.firestore {
         && validCategoryReference(userId, request.resource.data.category, request.resource.data.type)
         && request.resource.data.walletId == resource.data.walletId
         && request.resource.data.createdAt == resource.data.createdAt
+        && (!('occurredAt' in resource.data) || ('occurredAt' in request.resource.data))
+        && request.resource.data.get('receiptDate', null) == resource.data.get('receiptDate', null)
         && walletCorrectForEditedTransaction(
           userId, transactionId, resource.data, request.resource.data
         );

@@ -5,9 +5,16 @@ void main() {
   for (final layout in BatchLayout.values) {
     test('${layout.name} covers source without overlap', () {
       final regions = batchLayoutRegions(layout, .3, .65);
-      final expected = layout == BatchLayout.grid ? 4 : layout.name.startsWith('three') ? 3 : 2;
+      final expected = layout == BatchLayout.grid
+          ? 4
+          : layout.name.startsWith('three')
+          ? 3
+          : 2;
       expect(regions.length, expected);
-      expect(regions.fold<double>(0, (total, r) => total + r.area), closeTo(1, 1e-9));
+      expect(
+        regions.fold<double>(0, (total, r) => total + r.area),
+        closeTo(1, 1e-9),
+      );
       for (var i = 0; i < regions.length; i++) {
         final a = regions[i];
         expect(a.area, greaterThan(0));
@@ -17,7 +24,13 @@ void main() {
         expect(a.bottom, lessThanOrEqualTo(1));
         for (var j = 0; j < i; j++) {
           final b = regions[j];
-          expect(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, isTrue);
+          expect(
+            a.right <= b.left ||
+                b.right <= a.left ||
+                a.bottom <= b.top ||
+                b.bottom <= a.top,
+            isTrue,
+          );
         }
       }
     });
@@ -32,9 +45,21 @@ void main() {
     expect(r[3].top, .6);
   });
   test('reject invalid or crossing separators', () {
-    expect(() => batchLayoutRegions(BatchLayout.threeColumns, .5, .4), throwsArgumentError);
-    expect(() => batchLayoutRegions(BatchLayout.threeRows, .4, .45), throwsArgumentError);
-    expect(() => batchLayoutRegions(BatchLayout.grid, .4, double.nan), throwsArgumentError);
-    expect(() => batchLayoutRegions(BatchLayout.grid, .9, .4), throwsArgumentError);
+    expect(
+      () => batchLayoutRegions(BatchLayout.threeColumns, .5, .4),
+      throwsArgumentError,
+    );
+    expect(
+      () => batchLayoutRegions(BatchLayout.threeRows, .4, .45),
+      throwsArgumentError,
+    );
+    expect(
+      () => batchLayoutRegions(BatchLayout.grid, .4, double.nan),
+      throwsArgumentError,
+    );
+    expect(
+      () => batchLayoutRegions(BatchLayout.grid, .9, .4),
+      throwsArgumentError,
+    );
   });
 }

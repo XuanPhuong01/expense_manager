@@ -33,10 +33,9 @@ class BudgetService {
     DateTime month,
   ) {
     final start = DateTime(month.year, month.month);
-    final end = DateTime(month.year, month.month + 1);
+
     return _collection('transactions')
         .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-        .where('createdAt', isLessThan: Timestamp.fromDate(end))
         .snapshots(includeMetadataChanges: true);
   }
 

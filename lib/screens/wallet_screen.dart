@@ -1,3 +1,4 @@
+import '../utils/transaction_dates.dart';
 import '../utils/wallet_overview.dart';
 import '../models/category_model.dart';
 import 'edit_transaction_screen.dart';
@@ -175,7 +176,6 @@ class _WalletScreenState extends State<WalletScreen> {
       _monthlyStream = ref
           .collection('transactions')
           .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-          .where('createdAt', isLessThan: Timestamp.fromDate(end))
           .snapshots(includeMetadataChanges: true);
       _budgetsStream = ref
           .collection('budgets')
@@ -446,7 +446,11 @@ class _WalletScreenState extends State<WalletScreen> {
                       ],
                     );
                   }
-                  final docs = snapshot.data!.docs.toList();
+                  final docs = snapshot.data!.docs
+                      .where(
+                        (doc) => transactionInPeriod(doc.data(), start, end),
+                      )
+                      .toList();
                   var income = 0;
                   var expense = 0;
                   final spending = <String, int>{};
@@ -464,10 +468,18 @@ class _WalletScreenState extends State<WalletScreen> {
                     }
                   }
                   docs.sort((a, b) {
-                    final ad = a.data()['createdAt'];
-                    final bd = b.data()['createdAt'];
+                    final ad = transactionEffectiveTimestamp(a.data());
+                    final bd = transactionEffectiveTimestamp(b.data());
                     if (ad is Timestamp && bd is Timestamp) {
-                      return bd.compareTo(ad);
+                      final dayOrder = bd.compareTo(ad);
+                      if (dayOrder != 0) {
+                        return dayOrder;
+                      }
+                      final createdA = a.data()['createdAt'];
+                      final createdB = b.data()['createdAt'];
+                      return createdA is Timestamp && createdB is Timestamp
+                          ? createdB.compareTo(createdA)
+                          : 0;
                     }
                     if (ad is Timestamp) return -1;
                     return bd is Timestamp ? 1 : 0;

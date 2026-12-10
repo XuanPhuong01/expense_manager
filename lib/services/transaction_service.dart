@@ -1,3 +1,5 @@
+import '../utils/transaction_dates.dart';
+
 import 'package:expense_manager/utils/balance_calculator.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -13,6 +15,8 @@ class TransactionService {
     required int amount,
     required String category,
     required String note,
+    DateTime? occurredAt,
+    DateTime? receiptDate,
   }) async {
     // 1. Kiểm tra người dùng đăng nhập
     final user = _auth.currentUser;
@@ -87,6 +91,10 @@ class TransactionService {
         'category': category.trim(),
         'note': note.trim(),
         'createdAt': FieldValue.serverTimestamp(),
+        if (occurredAt != null)
+          'occurredAt': transactionDayTimestamp(occurredAt),
+        if (receiptDate != null)
+          'receiptDate': transactionDayTimestamp(receiptDate),
       });
 
       // Cập nhật số dư ví

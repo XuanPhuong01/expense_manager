@@ -73,11 +73,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     final start = DateTime(_selectedMonth.year, _selectedMonth.month);
     final end = DateTime(_selectedMonth.year, _selectedMonth.month + 1);
 
-    // Chi truy van giao dich trong thang, khong doc toan bo lich su.
+    // Doc tu dau ky ghi nhan tro di; loc ngay hieu luc de tinh ca giao dich nhap muon.
     final transactionsStream = userRef
         .collection('transactions')
         .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-        .where('createdAt', isLessThan: Timestamp.fromDate(end))
         .snapshots(includeMetadataChanges: true);
 
     return Scaffold(
@@ -131,7 +130,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                   final item = MoneyTransaction.fromDocument(doc);
                   if (chosenWalletId == null ||
                       item.walletId == chosenWalletId) {
-                    final date = item.createdAt?.toLocal();
+                    final date = item.effectiveDate?.toLocal();
                     if (date != null &&
                         !date.isBefore(start) &&
                         date.isBefore(end) &&
@@ -251,7 +250,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                       review.expenses
                           .where(
                             (t) =>
-                                t.createdAt!.toLocal().day ==
+                                t.effectiveDate!.toLocal().day ==
                                 review.peakDay!.day,
                           )
                           .toList(),
@@ -355,10 +354,9 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     String? walletId,
     Map<String, String> walletNames,
   ) {
-    final window = MonthComparisonWindow.forMonth(
-      _selectedMonth,
-      DateTime.now(),
-    );
+    final month = _selectedMonth;
+    final now = DateTime.now();
+    final fullWindow = FullMonthComparisonWindow.forMonth(month, now);
     return Material(
       color: Colors.white,
       borderRadius: BorderRadius.circular(18),
@@ -373,13 +371,13 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
           'So sánh với tháng trước',
           style: TextStyle(fontWeight: FontWeight.w700),
         ),
-        subtitle: Text(
-          window == null ? 'Chưa có ngày hoàn tất' : 'So sánh cùng kỳ',
-          style: const TextStyle(fontSize: 12),
+        subtitle: const Text(
+          'Cùng kỳ hoặc toàn tháng',
+          style: TextStyle(fontSize: 12),
         ),
         trailing: const Icon(Icons.chevron_right),
-        enabled: window != null,
-        onTap: window == null
+        enabled: fullWindow != null,
+        onTap: fullWindow == null
             ? null
             : () => _showComparison(
                 userRef,
@@ -387,7 +385,8 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 walletId == null
                     ? 'Tất cả ví'
                     : (walletNames[walletId] ?? 'Ví'),
-                window,
+                month,
+                now,
               ),
       ),
     );
@@ -407,16 +406,16 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     );
   }
 
-  Future<_MonthlyReport> _readComparisonPeriod(
+  // Read once per sheet; both modes use the same server snapshot.
+  // A lower createdAt bound is intentional: backdated entries may have
+  // been created after the reporting period ended.
+  Future<List<MoneyTransaction>> _readComparisonTransactions(
     DocumentReference<Map<String, dynamic>> userRef,
-    String? walletId,
     DateTime start,
-    DateTime end,
   ) async {
     final snapshot = await userRef
         .collection('transactions')
         .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-        .where('createdAt', isLessThan: Timestamp.fromDate(end))
         .get(const GetOptions(source: Source.server));
     if (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites) {
       throw StateError('Dữ liệu chưa đồng bộ');
@@ -424,196 +423,174 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     final items = <MoneyTransaction>[];
     for (final doc in snapshot.docs) {
       try {
-        final item = MoneyTransaction.fromDocument(doc);
-        final date = item.createdAt?.toLocal();
-        if ((walletId == null || item.walletId == walletId) &&
-            date != null &&
-            !date.isBefore(start) &&
-            date.isBefore(end)) {
-          items.add(item);
-        }
+        items.add(MoneyTransaction.fromDocument(doc));
       } catch (_) {
-        // Cùng chính sách loại bản ghi sai cấu trúc như màn hình tổng quan.
+        // Match the main statistics screen's invalid-document policy.
       }
     }
-    return _MonthlyReport.fromTransactions(items);
+    return items;
   }
 
   void _showComparison(
     DocumentReference<Map<String, dynamic>> userRef,
     String? walletId,
     String walletLabel,
-    MonthComparisonWindow window,
+    DateTime month,
+    DateTime now,
   ) {
-    final request = Future.wait<_MonthlyReport>([
-      _readComparisonPeriod(
-        userRef,
-        walletId,
-        window.currentStart,
-        window.currentEnd,
-      ),
-      _readComparisonPeriod(
-        userRef,
-        walletId,
-        window.previousStart,
-        window.previousEnd,
-      ),
-    ]);
+    final full = FullMonthComparisonWindow.forMonth(month, now);
+    if (full == null) return;
+    final same = MonthComparisonWindow.forMonth(month, now);
+    var useFull = same == null;
+    final request = _readComparisonTransactions(userRef, full.previousStart);
+    String periodLabel(DateTime start, DateTime end) {
+      final last = DateTime(end.year, end.month, end.day - 1);
+      return '01–${last.day.toString().padLeft(2, '0')}/${start.month.toString().padLeft(2, '0')}/${start.year}';
+    }
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
       backgroundColor: Colors.white,
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * .80,
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Xu hướng chi tiêu',
-                  style: Theme.of(ctx).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '$walletLabel · 01–${window.days}/${window.currentStart.month}/${window.currentStart.year} so với 01–${window.days}/${window.previousStart.month}/${window.previousStart.year}',
-                  style: const TextStyle(color: _muted, fontSize: 12),
-                ),
-                const SizedBox(height: 16),
-                FutureBuilder<List<_MonthlyReport>>(
-                  future: request,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done) {
-                      return const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Center(child: CircularProgressIndicator()),
-                      );
-                    }
-                    if (snapshot.hasError || !snapshot.hasData) {
-                      return const Text(
-                        'Không tải được dữ liệu. Kiểm tra mạng và mở lại.',
-                        textAlign: TextAlign.center,
-                      );
-                    }
-                    final current = snapshot.data![0];
-                    final previous = snapshot.data![1];
-                    if (previous.count == 0 || current.count == 0) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const Icon(
-                            Icons.bar_chart_rounded,
-                            color: _blue,
-                            size: 42,
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Chưa đủ dữ liệu để so sánh',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 18,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            previous.count == 0
-                                ? 'Chưa ghi nhận giao dịch cùng kỳ tháng trước.'
-                                : 'Chưa ghi nhận giao dịch trong kỳ đang chọn.',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: _muted),
-                          ),
-                          const SizedBox(height: 12),
-                          Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: AppColors.background,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Chi tiêu kỳ đang chọn',
-                                  style: TextStyle(color: _muted, fontSize: 12),
-                                ),
-                                Text(
-                                  _money(current.expense),
-                                  style: const TextStyle(
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.w800,
-                                    color: _ink,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          ExpansionTile(
-                            tilePadding: EdgeInsets.zero,
-                            title: const Text('Xem số liệu hai kỳ'),
-                            children: [
-                              _comparisonMetric(
-                                'Thu nhập',
-                                current.income,
-                                previous.income,
-                                AppColors.income,
-                                showDelta: false,
-                              ),
-                              const SizedBox(height: 8),
-                              _comparisonMetric(
-                                'Chi tiêu',
-                                current.expense,
-                                previous.expense,
-                                AppColors.expense,
-                                showDelta: false,
-                              ),
-                              const SizedBox(height: 8),
-                              _comparisonMetric(
-                                'Thu trừ chi',
-                                current.income - current.expense,
-                                previous.income - previous.expense,
-                                _blue,
-                                percentage: false,
-                                showDelta: false,
-                              ),
-                              Text(
-                                'Số giao dịch: ${current.count} / ${previous.count}',
-                                style: const TextStyle(
-                                  color: _muted,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      );
-                    }
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _comparisonMetric(
-                          'Chi tiêu',
-                          current.expense,
-                          previous.expense,
-                          AppColors.expense,
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final currentStart = full.currentStart;
+          final previousStart = full.previousStart;
+          final currentEnd = useFull ? full.currentEnd : same!.currentEnd;
+          final previousEnd = useFull ? full.previousEnd : same!.previousEnd;
+          return SafeArea(
+            top: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * .85,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'So sánh thu chi',
+                      style: Theme.of(sheetContext).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      walletLabel,
+                      style: const TextStyle(color: _muted, fontSize: 12),
+                    ),
+                    const SizedBox(height: 12),
+                    SegmentedButton<bool>(
+                      segments: [
+                        ButtonSegment<bool>(
+                          value: false,
+                          label: const Text('Cùng kỳ'),
+                          enabled: same != null,
                         ),
-                        ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          childrenPadding: const EdgeInsets.only(bottom: 8),
-                          title: const Text('Xem thêm thu nhập và chênh lệch'),
+                        const ButtonSegment<bool>(
+                          value: true,
+                          label: Text('Toàn tháng'),
+                        ),
+                      ],
+                      selected: {useFull},
+                      onSelectionChanged: (selection) {
+                        setSheetState(() => useFull = selection.first);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '${periodLabel(currentStart, currentEnd)} so với ${periodLabel(previousStart, previousEnd)}',
+                      style: const TextStyle(color: _muted, fontSize: 12),
+                    ),
+                    if (same == null) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Chưa có ngày hoàn tất để so sánh cùng kỳ.',
+                        style: TextStyle(color: _muted, fontSize: 12),
+                      ),
+                    ],
+                    if (useFull && full.isCurrentMonth) ...[
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Tháng hiện tại chưa kết thúc. So sánh số liệu đến hôm nay với toàn bộ tháng trước; hai kỳ có thể khác độ dài.',
+                        style: TextStyle(
+                          color: AppColors.warning,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    FutureBuilder<List<MoneyTransaction>>(
+                      future: request,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState != ConnectionState.done) {
+                          return const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Center(child: CircularProgressIndicator()),
+                          );
+                        }
+                        if (snapshot.hasError || !snapshot.hasData) {
+                          return const Text(
+                            'Không tải được dữ liệu. Kiểm tra mạng và mở lại.',
+                            textAlign: TextAlign.center,
+                          );
+                        }
+                        final current = _MonthlyReport.fromTransactions(
+                          comparisonTransactionsInPeriod(
+                            snapshot.data!,
+                            walletId,
+                            currentStart,
+                            currentEnd,
+                          ),
+                        );
+                        final previous = _MonthlyReport.fromTransactions(
+                          comparisonTransactionsInPeriod(
+                            snapshot.data!,
+                            walletId,
+                            previousStart,
+                            previousEnd,
+                          ),
+                        );
+                        final comparable =
+                            current.count > 0 && previous.count > 0;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            if (!comparable) ...[
+                              const Text(
+                                'Chưa đủ dữ liệu để so sánh',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 18,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                previous.count == 0
+                                    ? 'Chưa ghi nhận giao dịch trong kỳ tháng trước.'
+                                    : 'Chưa ghi nhận giao dịch trong kỳ đang chọn.',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: _muted),
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            _comparisonMetric(
+                              'Chi tiêu',
+                              current.expense,
+                              previous.expense,
+                              AppColors.expense,
+                              showDelta: comparable,
+                            ),
+                            const SizedBox(height: 8),
                             _comparisonMetric(
                               'Thu nhập',
                               current.income,
                               previous.income,
                               AppColors.income,
+                              showDelta: comparable,
                             ),
                             const SizedBox(height: 8),
                             _comparisonMetric(
@@ -622,42 +599,45 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                               previous.income - previous.expense,
                               _blue,
                               percentage: false,
+                              showDelta: comparable,
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              'Giao dịch: ${current.count} / ${previous.count}',
+                              'Số giao dịch: ${current.count} / ${previous.count}',
                               style: const TextStyle(
                                 color: _muted,
                                 fontSize: 12,
                               ),
                             ),
                           ],
+                        );
+                      },
+                    ),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: const Text('Cách so sánh'),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(
+                            useFull
+                                ? 'Toàn tháng: tính theo ngày ghi nhận; tháng hiện tại tính đến hết ngày hôm nay theo dữ liệu đã lưu. Tháng trước lấy đủ tháng. Không tính số dư ban đầu của ví.'
+                                : 'Cùng kỳ: chỉ dùng các ngày đã kết thúc và cùng độ dài từ đầu hai tháng. Số liệu có thể khác tổng cả tháng. Tính theo ngày ghi nhận, không tính số dư ban đầu của ví.',
+                            style: const TextStyle(color: _muted, fontSize: 12),
+                          ),
                         ),
                       ],
-                    );
-                  },
-                ),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: const Text('Cách so sánh'),
-                  children: const [
-                    Padding(
-                      padding: EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        'Chỉ dùng các ngày đã kết thúc và cùng độ dài của hai tháng. Số liệu có thể khác tổng cả tháng. Giao dịch chưa ghi nhận không được tính.',
-                        style: TextStyle(color: _muted, fontSize: 12),
-                      ),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Đóng'),
                     ),
                   ],
                 ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Đóng'),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -695,13 +675,13 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 fontWeight: FontWeight.w800,
               ),
             ),
-            if (percentage && percent != null)
+            if (percentage && percent != null && delta != 0)
               Text(
                 '${percent.abs().toStringAsFixed(1).replaceAll('.', ',')}% ${delta > 0
                     ? 'cao hơn'
                     : delta < 0
                     ? 'thấp hơn'
-                    : ''} cùng kỳ',
+                    : ''} kỳ trước',
                 style: const TextStyle(color: _muted, fontSize: 12),
               ),
             if (percentage && percent == null)
@@ -1325,7 +1305,9 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                                       selected.key),
                         )
                         .toList()
-                      ..sort((a, b) => b.createdAt!.compareTo(a.createdAt!));
+                      ..sort(
+                        (a, b) => b.effectiveDate!.compareTo(a.effectiveDate!),
+                      );
                 _showTransactionSheet(
                   context,
                   selected == null
@@ -1396,6 +1378,56 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   }
 }
 
+/// Full-month mode uses exclusive end boundaries. For the current month,
+/// include today (only already recorded data), not future calendar days.
+class FullMonthComparisonWindow {
+  const FullMonthComparisonWindow._(
+    this.currentStart,
+    this.currentEnd,
+    this.previousStart,
+    this.previousEnd,
+    this.isCurrentMonth,
+  );
+
+  final DateTime currentStart;
+  final DateTime currentEnd;
+  final DateTime previousStart;
+  final DateTime previousEnd;
+  final bool isCurrentMonth;
+
+  static FullMonthComparisonWindow? forMonth(DateTime month, DateTime now) {
+    final start = DateTime(month.year, month.month);
+    final thisMonth = DateTime(now.year, now.month);
+    if (start.isAfter(thisMonth)) return null;
+    final isCurrent = start == thisMonth;
+    return FullMonthComparisonWindow._(
+      start,
+      isCurrent
+          ? DateTime(now.year, now.month, now.day + 1)
+          : DateTime(start.year, start.month + 1),
+      DateTime(start.year, start.month - 1),
+      start,
+      isCurrent,
+    );
+  }
+}
+
+/// Use the recorded date; older records fall back to their creation time.
+List<MoneyTransaction> comparisonTransactionsInPeriod(
+  Iterable<MoneyTransaction> items,
+  String? walletId,
+  DateTime start,
+  DateTime end,
+) => items.where((item) {
+  final date = item.effectiveDate?.toLocal();
+  return (walletId == null || item.walletId == walletId) &&
+      item.amount > 0 &&
+      (item.isIncome || item.isExpense) &&
+      date != null &&
+      !date.isBefore(start) &&
+      date.isBefore(end);
+}).toList();
+
 /// Cùng số ngày đã hoàn tất từ đầu hai tháng; không so sánh ngày đang diễn ra.
 class MonthComparisonWindow {
   const MonthComparisonWindow._(
@@ -1455,7 +1487,7 @@ class SpendingReview {
   ) {
     final expenses =
         items.where((t) {
-          final date = t.createdAt?.toLocal();
+          final date = t.effectiveDate?.toLocal();
           return t.isExpense &&
               t.amount > 0 &&
               date != null &&
@@ -1465,12 +1497,12 @@ class SpendingReview {
           final amountOrder = b.amount.compareTo(a.amount);
           return amountOrder != 0
               ? amountOrder
-              : b.createdAt!.compareTo(a.createdAt!);
+              : b.effectiveDate!.compareTo(a.effectiveDate!);
         });
     final perDay = <int, int>{};
     var total = 0;
     for (final t in expenses) {
-      final day = t.createdAt!.toLocal().day;
+      final day = t.effectiveDate!.toLocal().day;
       perDay[day] = (perDay[day] ?? 0) + t.amount;
       total += t.amount;
     }
@@ -1614,7 +1646,7 @@ List<CashFlowBucket> buildCashFlowBuckets(
   final incomes = List<int>.filled(count, 0);
   final expenses = List<int>.filled(count, 0);
   for (final item in items) {
-    final date = item.createdAt?.toLocal();
+    final date = item.effectiveDate?.toLocal();
     if (date == null ||
         date.year != month.year ||
         date.month != month.month ||
@@ -1655,13 +1687,13 @@ List<MoneyTransaction> transactionsForBucket(
     bucket.end.day + 1,
   );
   return items.where((t) {
-    final date = t.createdAt?.toLocal();
+    final date = t.effectiveDate?.toLocal();
     return date != null &&
         !date.isBefore(bucket.start) &&
         date.isBefore(endExclusive) &&
         t.amount > 0 &&
         (t.isIncome || t.isExpense);
-  }).toList()..sort((a, b) => b.createdAt!.compareTo(a.createdAt!));
+  }).toList()..sort((a, b) => b.effectiveDate!.compareTo(a.effectiveDate!));
 }
 
 Widget _transactionDetail(
@@ -1669,7 +1701,7 @@ Widget _transactionDetail(
   MoneyTransaction t,
   Map<String, String> walletNames,
 ) {
-  final date = t.createdAt?.toLocal();
+  final date = t.effectiveDate?.toLocal();
   final dateText = date == null
       ? 'Chưa có ngày'
       : '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';

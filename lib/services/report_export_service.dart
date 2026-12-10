@@ -1,3 +1,5 @@
+import '../utils/transaction_dates.dart';
+
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -67,7 +69,7 @@ class MonthlyExportReport {
       final id = data['walletId'];
       final kind = data['type'];
       final rawAmount = data['amount'];
-      final rawDate = data['createdAt'];
+      final rawDate = transactionEffectiveTimestamp(data);
       if (id is! String ||
           (walletId != null && id != walletId) ||
           (kind != 'expense' && kind != 'income') ||
@@ -159,8 +161,7 @@ class ReportExportService {
   static String _two(int n) => n.toString().padLeft(2, '0');
 
   static String _date(DateTime date) =>
-      '${_two(date.day)}/${_two(date.month)}/${date.year} '
-      '${_two(date.hour)}:${_two(date.minute)}';
+      '${_two(date.day)}/${_two(date.month)}/${date.year}';
 
   static String _money(int amount) {
     final digits = amount.abs().toString();
@@ -207,7 +208,7 @@ class ReportExportService {
     ]);
     sheet.appendRow([TextCellValue('')]);
     sheet.appendRow([
-      TextCellValue('Ngày giờ'),
+      TextCellValue('Ngày ghi nhận'),
       TextCellValue('Ví'),
       TextCellValue('Loại'),
       TextCellValue('Danh mục'),
@@ -382,7 +383,7 @@ class ReportExportService {
           else
             pw.TableHelper.fromTextArray(
               headers: const [
-                'Ngày giờ',
+                'Ngày ghi nhận',
                 'Ví',
                 'Loại',
                 'Danh mục',

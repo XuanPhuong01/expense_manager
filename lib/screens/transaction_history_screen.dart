@@ -1,3 +1,4 @@
+import '../utils/transaction_dates.dart';
 import '../widgets/category_scope.dart';
 import '../utils/transaction_view_helpers.dart';
 
@@ -354,7 +355,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                 if (category.isNotEmpty) {
                   categoryNames[category] = catalog.label(category);
                 }
-                final date = data['createdAt'];
+                final date = transactionEffectiveTimestamp(data);
                 if (date is Timestamp) {
                   months.add(HistoryFilter.monthKey(date.toDate()));
                 }
@@ -369,25 +370,45 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                 type: _filter,
               );
               final needle = ReceiptDetailsParser.normalize(_query);
-              final docs = all.where((doc) {
-                final data = doc.data();
-                final date = data['createdAt'];
-                if (!filter.matches(
-                  wallet: data['walletId'] as String? ?? '',
-                  categoryId: data['category'] as String? ?? '',
-                  transactionType: data['type'] as String? ?? '',
-                  date: date is Timestamp ? date.toDate() : null,
-                )) {
-                  return false;
-                }
-                if (needle.isEmpty) {
-                  return true;
-                }
-                final amount = (data['amount'] as num?)?.toInt() ?? 0;
-                final text =
-                    '${catalog.label(data['category'] as String? ?? '')} ${walletNames[data['walletId']] ?? ''} ${data['note'] ?? ''} $amount ${_money(amount)} ${_date(date)}';
-                return ReceiptDetailsParser.normalize(text).contains(needle);
-              }).toList();
+              final docs =
+                  all.where((doc) {
+                    final data = doc.data();
+                    final date = transactionEffectiveTimestamp(data);
+                    if (!filter.matches(
+                      wallet: data['walletId'] as String? ?? '',
+                      categoryId: data['category'] as String? ?? '',
+                      transactionType: data['type'] as String? ?? '',
+                      date: date is Timestamp ? date.toDate() : null,
+                    )) {
+                      return false;
+                    }
+                    if (needle.isEmpty) {
+                      return true;
+                    }
+                    final amount = (data['amount'] as num?)?.toInt() ?? 0;
+                    final text =
+                        '${catalog.label(data['category'] as String? ?? '')} ${walletNames[data['walletId']] ?? ''} ${data['note'] ?? ''} $amount ${_money(amount)} ${_date(date)}';
+                    return ReceiptDetailsParser.normalize(text)
+                        .contains(needle);
+                  }).toList()..sort((a, b) {
+                    final av =
+                        transactionEffectiveTimestamp(a.data())
+                            ?.millisecondsSinceEpoch ??
+                        0;
+                    final bv =
+                        transactionEffectiveTimestamp(b.data())
+                            ?.millisecondsSinceEpoch ??
+                        0;
+                    final byDate = bv.compareTo(av);
+                    if (byDate != 0) {
+                      return byDate;
+                    }
+                    final ac = a.data()['createdAt'];
+                    final bc = b.data()['createdAt'];
+                    return ac is Timestamp && bc is Timestamp
+                        ? bc.compareTo(ac)
+                        : a.id.compareTo(b.id);
+                  });
               var totalIncome = 0;
               var totalExpense = 0;
               for (final doc in docs) {
@@ -615,11 +636,17 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                             itemBuilder: (context, index) {
                               final doc = docs[index];
                               final data = doc.data();
-                              final day = _day(data['createdAt']);
+                              final day = _day(
+                                transactionEffectiveTimestamp(data),
+                              );
                               final firstOfDay =
                                   index == 0 ||
                                   day !=
-                                      _day(docs[index - 1].data()['createdAt']);
+                                      _day(
+                                        transactionEffectiveTimestamp(
+                                          docs[index - 1].data(),
+                                        ),
+                                      );
                               final expense = data['type'] == 'expense';
                               final amount = ((data['amount'] as num?) ?? 0)
                                   .toInt();
@@ -730,7 +757,12 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                                                 ],
                                                 const SizedBox(height: 4),
                                                 Text(
-                                                  _date(data['createdAt']),
+                                                  data['occurredAt']
+                                                          is Timestamp
+                                                      ? 'Ngày ghi nhận: ${_day(transactionEffectiveTimestamp(data))} · Tạo: ${_date(data['createdAt'])}'
+                                                      : _date(
+                                                          data['createdAt'],
+                                                        ),
                                                   style: const TextStyle(
                                                     color: AppColors.muted,
                                                     fontSize: 12,

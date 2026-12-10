@@ -1,3 +1,4 @@
+import 'transaction_dates.dart';
 import 'receipt_details.dart';
 
 const batchReceiptLimit = 10;
@@ -12,11 +13,13 @@ class BatchReceiptDraft {
     required this.category,
     this.merchant,
     this.date,
+    this.occurredAt,
   });
   final String id, walletId, category;
   final int amount;
   final String? merchant;
   final DateTime? date;
+  final DateTime? occurredAt;
 
   String get note {
     final suffix = date == null
@@ -48,7 +51,9 @@ class BatchReceiptDraft {
       data['type'] == 'expense' &&
       data['amount'] == amount &&
       data['category'] == category &&
-      data['note'] == note;
+      data['note'] == note &&
+      transactionDateMatches(data['occurredAt'], occurredAt) &&
+      transactionDateMatches(data['receiptDate'], date);
 }
 
 Map<String, int> batchTotalsByWallet(Iterable<BatchReceiptDraft> rows) {

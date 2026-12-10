@@ -1,3 +1,5 @@
+import '../utils/transaction_dates.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:expense_manager/utils/balance_calculator.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -79,6 +81,7 @@ class TransactionMaintenanceService {
     required int amount,
     required String category,
     required String note,
+    DateTime? occurredAt,
   }) async {
     final safeCategory = category.trim();
     final safeNote = note.trim();
@@ -144,6 +147,8 @@ class TransactionMaintenanceService {
         'amount': amount,
         'category': safeCategory,
         'note': safeNote,
+        if (occurredAt != null)
+          'occurredAt': transactionDayTimestamp(occurredAt),
       });
 
       // Bước 7: Cập nhật số dư ví.
